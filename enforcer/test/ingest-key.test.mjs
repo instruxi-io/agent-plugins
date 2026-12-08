@@ -204,7 +204,9 @@ await t('cache hit: no network at all', async () => {
 });
 
 await t('ingestHeaders: the cached key as X-API-Key, {} for a harness with none', () => {
-  assert.deepEqual(ingestHeaders('codex'), { 'X-API-Key': first.key });
+  // On the suite's clock, not the real one: the fixture key expires 30 days after T0, so the real clock passed it.
+  assert.deepEqual(ingestHeaders('codex', { now: () => T0 + 60_000 }), { 'X-API-Key': first.key });
+  assert.deepEqual(ingestHeaders('codex', { now: () => Date.parse(first.expiresAt) + 1 }), {}, 'an expired key is not sent');
   assert.deepEqual(ingestHeaders('hermes'), {});
 });
 
