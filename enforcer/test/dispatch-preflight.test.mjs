@@ -101,7 +101,20 @@ await t('every check reports, healthy plan passes', async () => {
   const res = await preflight({ graph: 'g1', repoRoot, env: e, pluginRoot: ROOT });
   assert.deepEqual(
     res.map((r) => r.name),
-    ['credential', 'gh', 'repos', 'acceptance', 'governor-lander', 'worker-rules', 'identity', 'worker-plugin', 'frontier', 'skills'],
+    [
+      'credential',
+      'gh',
+      'repos',
+      'ci-secrets',
+      'setup-nodes',
+      'acceptance',
+      'governor-lander',
+      'worker-rules',
+      'identity',
+      'worker-plugin',
+      'frontier',
+      'skills',
+    ],
   );
   assert.ok(
     res.every((r) => r.ok),
@@ -144,7 +157,7 @@ await t('CLI prints one line per check and exits 2 on a failure', async () => {
   const code = await new Promise((r) => p.on('close', r));
   assert.equal(code, 2);
   const lines = out.trim().split('\n');
-  assert.equal(lines.length, 10, out);
+  assert.equal(lines.length, 12, out);
   assert.match(out, /fail {2}repos: missing: absent-repo/);
   console.log(out.trimEnd().replace(/^/gm, '    '));
 });
