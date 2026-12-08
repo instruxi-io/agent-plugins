@@ -498,7 +498,7 @@ export async function ensureIngestKey(
  * and base URL (call ensureIngestKey first). Synchronous and never touches the network, so it can
  * sit in a hot path; awaiting it is harmless.
  */
-export function ingestHeaders(harness) {
+export function ingestHeaders(harness, { now = Date.now } = {}) {
   let base, owner;
   try {
     base = trim(resolveConfig().baseUrl);
@@ -507,7 +507,7 @@ export function ingestHeaders(harness) {
     return {};
   }
   const e = cachedEntry(harness, base, owner);
-  return e && msLeft(e, Date.now()) > 0 ? { 'X-API-Key': e.key } : {};
+  return e && msLeft(e, now()) > 0 ? { 'X-API-Key': e.key } : {};
 }
 
 // ---- sign-out --------------------------------------------------------------------------------------
