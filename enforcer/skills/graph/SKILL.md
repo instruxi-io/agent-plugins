@@ -459,6 +459,22 @@ cold:
   read whole (name them and their size). Its acceptance: the file exists, is
   <= 8 KB, has those five sections, and is merged. Workers read `CLAUDE.md` and
   `docs/WORKER_BRIEF.md` first, so the brief replaces their exploration.
+- **Setup steps come from the repo, not a checklist.** Before writing a node
+  that creates a repository or its credentials, list what its CI reads with
+  `grep -rhoE "secrets\.[A-Z0-9_]+" .github/workflows | sort -u` in the repo
+  (or its template) and name every one in the node: a checklist drifts from the
+  workflow files.
+- **A setup node has an acceptance line like any other node**, for example
+  `` `gh secret list --repo <owner>/<repo>` prints "<SECRET NAME>" `` per
+  secret. A `human` node with no acceptance line is a step nothing checks.
+- **A new repository gets a canary.** Its first code node must land a pull
+  request through CI before any other node of that repo is runnable, so a
+  missing secret costs one small node, not every worker in the wave.
+- **A plan is ready only after the dry run.** `enforcer dispatch --dry-run
+  <graph id>` prints its planned launches with no refusal, and `enforcer plan
+  check <graph id>` has run. `data.base` must name a branch that already exists
+  on origin, so nodes cannot be stacked on each other's unmerged branches: make
+  a person or a node merge between them instead.
 - **Write every acceptance line as `<command> prints <literal the tool emits>`**
   (or `exits <n>`), and run `enforcer plan check <graph>` before dispatching.
   It runs each open node's read-only acceptance commands in the node's repo
