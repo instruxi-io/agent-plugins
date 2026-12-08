@@ -1,5 +1,5 @@
 // `enforcer dispatch preflight <graph>`: every way a dispatch fails before it spends, as one line each.
-// Checks: credential, gh, repos, acceptance, governor-lander, frontier, skills. Exit 2 when any fails.
+// Checks: credential, gh, repos, ci-secrets, setup-nodes, acceptance, governor-lander, frontier, skills. Exit 2 when any fails.
 import { defaultFetch } from '../lib/api/client.mjs';
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -190,6 +190,7 @@ export async function preflight(
     workerRules = DEFAULT_WORKER_RULES,
     workerRoot = OWN_ROOT,
     allowLintWarnings = false,
+    allowMissingCiSecrets = false,
   } = /** @type {any} */ ({}),
 ) {
   const res = [];
@@ -268,6 +269,19 @@ export async function preflight(
       !bad.length,
       bad.length ? `missing: ${bad.join(', ')}; clone them under ${repoRoot} or pass --repo-root` : `ok (${repos.size} repo${repos.size === 1 ? '' : 's'})`,
     );
+
+    // 4b ci-secrets: every secret a repo's pull_request workflows read must be set (repo or organization)
+    try {
+      const r = ciSecretsCheck({ repos: [...repos.keys()].filter((x) => safeIdent(x)), repoRoot, run: (c, a, o) => run(c, a, { env, ...o }) });
+      if (r.ok) add('ci-secrets', true, r.line);
+      else if (allowMissingCiSecrets) add('ci-secrets', true, `warning (--allow-missing-ci-secrets): ${r.line}`);
+      else add('ci-secrets', false, r.line);
+    } catch (e) {
+      add('ci-secrets', false, `cannot check CI secrets: ${e.message}`);
+    }
+
+    // 4c setup-nodes: never fails
+    add('setup-nodes', true, setupNodesLine(nodes));
   }
 
   // 4a acceptance lint: every dispatchable open node's lines through the server's advisory lint
@@ -377,6 +391,84 @@ export async function preflight(
     }
   }
   return res;
+}
+
+/**
+ * The secrets a repo's pull_request workflows read: every `secrets.NAME` in a *.yml / *.yaml under
+ * <dir>/.github/workflows whose text contains `pull_request`, GITHUB_TOKEN dropped. Sorted, unique.
+ */
+export function workflowSecrets(dir) {
+  const wf = join(dir, '.github', 'workflows');
+  let files = [];
+  try {
+    files = readdirSync(wf).filter((f) => /\.ya?ml$/.test(f));
+  } catch {
+    return [];
+  }
+  const names = new Set();
+  for (const f of files) {
+    let text = '';
+    try {
+      text = readFileSync(join(wf, f), 'utf8');
+    } catch {
+      continue;
+    }
+    if (!text.includes('pull_request')) continue;
+    for (const m of text.matchAll(/\bsecrets\.([A-Z][A-Z0-9_]*)/g)) if (m[1] !== 'GITHUB_TOKEN') names.add(m[1]);
+  }
+  return [...names].sort();
+}
+
+const lines = (s) =>
+  String(s || '')
+    .split('\n')
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/**
+ * The `ci-secrets` preflight line: for each repo with a checkout under repoRoot, the secrets its pull_request
+ * workflows read must be set as repo or organization secrets. `run(cmd, args, opts)` returns {status, stdout}.
+ * Returns {ok, line}.
+ */
+export function ciSecretsCheck({ repos, repoRoot, run: exec }) {
+  const missing = [];
+  const unreadable = [];
+  let checked = 0;
+  for (const repo of repos) {
+    const dir = join(repoRoot, repo);
+    if (!existsSync(join(dir, '.git'))) continue;
+    const names = workflowSecrets(dir);
+    if (!names.length) continue;
+    const list = exec('gh', ['secret', 'list', '--json', 'name'], { cwd: dir });
+    if (!list || list.status !== 0) {
+      unreadable.push(repo);
+      continue;
+    }
+    checked++;
+    const have = new Set();
+    try {
+      for (const s of JSON.parse(list.stdout || '[]')) if (s?.name) have.add(s.name);
+    } catch {}
+    const org = exec('gh', ['api', 'repos/{owner}/{repo}/actions/organization-secrets', '--jq', '.secrets[].name'], { cwd: dir });
+    if (org && org.status === 0) for (const n of lines(org.stdout)) have.add(n);
+    const lack = names.filter((n) => !have.has(n));
+    if (lack.length) missing.push(`${repo}: ${lack.join(', ')}`);
+  }
+  if (missing.length) return { ok: false, line: `missing: ${missing.join('; ')}; set them with gh secret set, or pass --allow-missing-ci-secrets` };
+  return { ok: true, line: `ok (${checked} repo(s) checked)${unreadable.length ? ` ; could not list secrets for: ${unreadable.join(', ')}` : ''}` };
+}
+
+/** The `setup-nodes` preflight line: open `human` nodes with no acceptance line. Never fails. */
+export function setupNodesLine(nodes = []) {
+  const keys = nodes
+    .filter((n) => n.type === 'human' && n.status !== 'done')
+    .filter((n) => {
+      const a = n.data?.acceptance;
+      return !a || (Array.isArray(a) ? !a.length : !String(a).trim());
+    })
+    .map((n) => n.key || n.id);
+  if (!keys.length) return 'ok';
+  return `warning: no acceptance line on: ${keys.slice(0, 5).join(', ')}${keys.length > 5 ? ` (+${keys.length - 5} more)` : ''}; nothing checks that a person's setup step was done`;
 }
 
 /** At most this many frontier nodes have their resolved skills read per preflight. */
@@ -526,6 +618,7 @@ export async function main(args, out = process.stdout) {
     } else if (args[i] === '--agent') o.agent = args[++i];
     else if (args[i] === '--allow-lint-warnings') o.allowLintWarnings = true;
     else if (args[i] === '--allow-browser-signin') o.allowBrowserSignin = true;
+    else if (args[i] === '--allow-missing-ci-secrets') o.allowMissingCiSecrets = true;
     else if (args[i] === '--worker-rules') o.workerRules = args[++i];
     else if (args[i] === '--workers') o.workers = Number(args[++i]);
     else if (args[i] === '--graph') o.graph = args[++i];

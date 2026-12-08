@@ -1,0 +1,1 @@
+Dispatch preflight gains a `ci-secrets` line (fails when a repo's pull_request workflows read a secret that is neither a repo nor an organization secret; `--allow-missing-ci-secrets` downgrades it to a warning) and a `setup-nodes` line (warns about open `human` nodes with no acceptance line).

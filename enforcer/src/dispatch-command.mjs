@@ -65,6 +65,7 @@ export function preflightOptions(argv) {
   if (repoRoot) o.repoRoot = repoRoot;
   if (agent) o.agent = agent;
   if (argv.includes('--allow-browser-signin')) o.allowBrowserSignin = true;
+  if (argv.includes('--allow-missing-ci-secrets')) o.allowMissingCiSecrets = true;
   if (argv.includes('--allow-lint-warnings')) o.allowLintWarnings = true;
   o.workers = Number.isInteger(workers) && workers > 0 ? workers : DEFAULTS.workers;
   return o;

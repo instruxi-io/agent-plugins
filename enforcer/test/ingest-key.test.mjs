@@ -38,7 +38,8 @@ const signOut = () => rmSync(credFile, { force: true });
 const resetCache = () => rmSync(INGEST_KEYS_FILE(), { force: true });
 
 const DAY = 86_400_000;
-const T0 = Date.parse('2026-10-28T00:00:00Z');
+// midnight UTC today: ingestHeaders checks expiry against the real clock, so a fixed date expires the test's keys
+const T0 = Math.floor(Date.now() / DAY) * DAY;
 
 /** In-memory v3: agents + credentials, enough of the agents API for the module. */
 function fakeV3({ accepts = (h) => h['x-api-key'] === USER_KEY, ttlDays = 30, now = () => T0, canRevoke = true, canCreate = true, agentCap = Infinity } = {}) {
