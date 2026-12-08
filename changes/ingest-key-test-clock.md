@@ -1,0 +1,1 @@
+- ingest-key: `ingestHeaders` takes an optional `now`, and its test runs on the suite's clock (the fixture key expired on the real clock on 2026-11-27, failing CI for every PR).
