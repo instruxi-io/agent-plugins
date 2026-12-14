@@ -52,7 +52,13 @@ test('status prints the fix command for a missing family', () => {
 });
 
 test('status never prints a token', () => {
-  const doc = { enforcer: { oauth: { access_token: 'SECRET-ACCESS', refresh_token: 'SECRET-REFRESH', scope: 'enforcer:read' }, api_key: 'SECRET-KEY' } };
+  const doc = {
+    enforcer: {
+      base_url: 'http://127.0.0.1:9',
+      oauth: { access_token: 'SECRET-ACCESS', refresh_token: 'SECRET-REFRESH', scope: 'enforcer:read' },
+      api_key: 'SECRET-KEY',
+    },
+  };
   const text = runStatus(doc);
   assert.doesNotMatch(text, /SECRET/);
   assert.match(text, /Granted scopes \(1\): enforcer:read/);

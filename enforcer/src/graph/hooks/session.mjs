@@ -9,12 +9,11 @@ import { sweepSessions, prFooter } from '../evidence.mjs';
 import { http, httpStatus } from '../http.mjs';
 import { redact } from '../redact.mjs';
 import { contextPackText } from '../context-pack.mjs';
-import { readCredentials, signInProblem, isFederated } from '../../credentials.mjs';
-import { envBaseUrl } from '../../config.mjs';
+import { boundCredentials, baseUrl as serverUrl, signInProblem, isFederated } from '../../credentials.mjs';
 import { configDir } from '../../../hooks/claude/paths.mjs';
 import { findConfig, markAttested, isObj } from './common.mjs';
 import { pluginVersion } from './attach.mjs';
-import { report, workspaceLine, load, DEFAULT_BASE } from './version-check.mjs';
+import { report, workspaceLine, load } from './version-check.mjs';
 
 const root = () => process.env.CLAUDE_PLUGIN_ROOT || fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -25,7 +24,7 @@ export function marketplaceName() {
   return parts.length >= 4 && parts[parts.length - 4] === 'cache' ? parts[parts.length - 3] : 'instruxi';
 }
 
-export const baseUrl = () => String(envBaseUrl() || (readCredentials()?.enforcer || {}).base_url || DEFAULT_BASE);
+export const baseUrl = () => serverUrl();
 
 // Any credential this install would send: the shared sign-in, ENFORCER_API_KEY,
 // or the graph hooks' GRAPH_API_KEY.
@@ -38,7 +37,7 @@ export async function notices(health, signedIn = hasCredential) {
   // without a credential the health fetch is skipped, and with it the tool-drift check.
   if (health == null && !signedIn()) health = false;
   const installed = (load(join(cfgdir, 'plugins', 'installed_plugins.json')) || {}).plugins || {};
-  const out = (await report(cfgdir, mkt, pluginVersion(), readCredentials(), baseUrl(), null, health)).map((l) => [`drift:${l}`, l]);
+  const out = (await report(cfgdir, mkt, pluginVersion(), boundCredentials(), baseUrl(), null, health)).map((l) => [`drift:${l}`, l]);
   if (`enforcer-graph@${mkt}` in installed && !(`enforcer@${mkt}` in installed)) {
     out.push([
       `no-enforcer:${mkt}`,
@@ -131,7 +130,7 @@ export async function sessionStart(inp, opts = {}) {
     } catch {}
     let w = null;
     try {
-      w = workspaceLine(readCredentials());
+      w = workspaceLine(boundCredentials());
     } catch {}
     if (w) lines.unshift(w);
     try {

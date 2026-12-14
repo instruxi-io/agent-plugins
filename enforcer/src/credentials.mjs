@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { assertSchema, stamp } from './schema.mjs';
-import { envBaseUrl, DEFAULT_BASE_URL } from './config.mjs';
+import { envBaseUrl, governorCentralUrl, governorIngestUrl, originOf, serverSlug, DEFAULT_BASE_URL } from './config.mjs';
 
 // ONE sign-in for everything Enforcer on this machine.
 //
@@ -29,7 +29,7 @@ export const SHARED_DIR = () => process.env.ENFORCER_HOME || join(home(), '.enfo
 export const SHARED_FILE = () => join(SHARED_DIR(), 'credentials.json');
 // Where enforcer-governor kept the credential before the shared file existed.
 const LEGACY_FILE = join(process.env.GOVERNOR_HOME || join(home(), '.enforcer-governor'), 'credentials.json');
-export { DEFAULT_BASE_URL };
+export { DEFAULT_BASE_URL, serverSlug };
 
 /** The legacy credential file's path when it still holds a credential, else null. */
 export const legacyCredentialFile = () => {
@@ -200,26 +200,102 @@ export async function acquireRefreshLock(timeoutMs = LOCK_TIMEOUT_MS, { path = r
   }
 }
 
-/** Enforcer's public origin for this credential. */
-export function baseUrl(cfg = {}) {
-  const saved = readCredentials()?.enforcer?.base_url;
-  const b = (saved && isSafeBase(saved) ? saved : null) || cfg.centralUrl || DEFAULT_BASE_URL;
-  return String(b).replace(/\/+$/, '');
+// WHICH SERVER, AND WHICH CREDENTIAL IT MAY SEE.
+//
+// One process talks to one Enforcer server: baseUrl(), the same answer src/config.mjs resolveConfig gives. A
+// credential belongs to one server too, and is never sent to another:
+//   - ENFORCER_API_KEY belongs to the server this process resolved (the base URL in the environment, when it is set);
+//   - the saved sign-in (or saved key) belongs to the server it was saved for (homeUrl).
+// So with the environment naming a local app, the hosted sign-in on the same machine is never sent to the app, and
+// the app's key is never sent to the hosted service.
+
+/** The saved document's own server, '' when it names none that may be used. */
+function savedServer(doc = readCredentials()) {
+  const e = doc?.enforcer;
+  if (!e) return '';
+  if (e.base_url) return isSafeBase(e.base_url) ? String(e.base_url) : '';
+  return e.oauth?.token_endpoint ? originOf(e.oauth.token_endpoint) || '' : '';
+}
+const trimmed = (u) => String(u).replace(/\/+$/, '');
+
+/** The server this machine is set up for, whatever the environment says: the saved sign-in's, else the governor's centralUrl, else production. */
+export const configuredUrl = (cfg = {}) => trimmed(savedServer() || cfg.centralUrl || governorCentralUrl() || DEFAULT_BASE_URL);
+
+/** The Enforcer server this process talks to: the environment, then what the machine is set up for (configuredUrl). */
+export function baseUrl(cfg = {}, env = process.env) {
+  return envBaseUrl(env) ? trimmed(envBaseUrl(env)) : configuredUrl(cfg);
 }
 
 /**
- * The Enforcer API key, or null when the edge is unauthenticated — which is a
+ * The server this machine's saved sign-in and governor records belong to. With nothing saved and no server configured
+ * there is nothing to keep apart, and it is the server in use.
+ */
+export function homeUrl(cfg = {}, env = process.env) {
+  const central = sameOrigin(cfg.centralUrl || DEFAULT_BASE_URL, DEFAULT_BASE_URL) ? governorCentralUrl() : cfg.centralUrl;
+  const own = savedServer() || central;
+  if (own) return trimmed(own);
+  return hasSaved() ? DEFAULT_BASE_URL : baseUrl(cfg, env);
+}
+const hasSaved = (doc = readCredentials()) => !!(doc?.enforcer?.api_key || doc?.enforcer?.oauth?.access_token);
+const sameOrigin = (a, b) => originOf(a) !== null && originOf(a) === originOf(b);
+
+/** True when this process talks to another server than the one this machine's sign-in and records belong to. */
+export const awayFromHome = (cfg = {}, env = process.env) => !sameOrigin(baseUrl(cfg, env), homeUrl(cfg, env));
+
+/**
+ * True when the environment points this process at another server than the one this machine is set up for. Settings
+ * every later process reads (a harness's telemetry export) are then left alone: they follow the machine, not one shell.
+ */
+export const redirected = (cfg = {}, env = process.env) => !!envBaseUrl(env) && !sameOrigin(envBaseUrl(env), configuredUrl(cfg));
+
+/** Where receipts and telemetry go: the configured ingestUrl, which fronts the machine's own server, else the server in use. */
+export const ingestBase = (cfg = {}) => trimmed((!awayFromHome(cfg) && !redirected(cfg) && cfg.ingestUrl) || baseUrl(cfg));
+
+/**
+ * The server a telemetry exporter's endpoint belongs to: its own origin, except for the machine's ingestUrl, which
+ * takes the same credential as the server it fronts.
+ */
+export const exporterServer = (endpoint) => (endpoint && !redirected() && sameOrigin(endpoint, governorIngestUrl()) ? homeUrl() : endpoint || null);
+
+/** The key in the environment when `to` (default: the server in use) is the server it belongs to, else null. */
+function environmentKey(env = process.env, to = null) {
+  const key = env.ENFORCER_API_KEY;
+  if (!key || !key.trim()) return null;
+  return !to || sameOrigin(to, baseUrl({}, env)) ? key.trim() : null;
+}
+
+/** The saved document when `to` (default: the server in use) is the server it was saved for, else null. */
+export function boundCredentials(to = null, env = process.env) {
+  const doc = readCredentials();
+  if (!doc) return null;
+  if (doc.enforcer?.base_url && !savedServer(doc)) return null; // saved for a server that may not be used: for no other one either
+  return sameOrigin(to || baseUrl({}, env), homeUrl({}, env)) ? doc : null;
+}
+
+/**
+ * The Enforcer API key for the server in use (or for `to`), or null when the edge is unauthenticated — which is a
  * normal state, not an error: the governor enforces locally with no account at
  * all, and a credential only buys federation.
  *
  * The environment wins over the file so CI and containers can inject one
  * without writing to a home directory that may not persist.
  */
-export function enforcerKey() {
-  const env = process.env.ENFORCER_API_KEY;
-  if (env && env.trim()) return env.trim();
-  const k = readCredentials()?.enforcer?.api_key;
+export function enforcerKey({ env = process.env, to = null } = /** @type {any} */ ({})) {
+  const key = environmentKey(env, to);
+  if (key) return key;
+  const k = boundCredentials(to, env)?.enforcer?.api_key;
   return typeof k === 'string' && k.trim() ? k.trim() : null;
+}
+
+/**
+ * The key the environment gives graph calls, or null. GRAPH_API_KEY, as always, except when the environment names
+ * another server than this machine's own and brings that server's key: then GRAPH_API_KEY, which says nothing about its
+ * server, is most likely the key of the usual one, and ENFORCER_API_KEY wins.
+ */
+export function graphEnvKey(env = process.env) {
+  const own = environmentKey(env);
+  if (own && redirected({}, env)) return own;
+  return (env.GRAPH_API_KEY || '').trim() || null;
 }
 
 // Refresh this long before expiry, so a token is never presented with seconds
@@ -279,6 +355,9 @@ const bearer = (o) => ({ Authorization: `Bearer ${o.access_token}` });
  * detach (default true unless ENFORCER_REFRESH_INPROCESS=1): run the refresh in a detached child,
  * so a caller killed mid-refresh cannot lose the rotated pair (see above). waitMs bounds how long
  * this call waits for it; the child finishes and saves regardless.
+ *
+ * to: the URL the headers will be sent to (default: the server in use). A credential that belongs to another server is
+ * left out, so the answer may be {} on a machine that is signed in elsewhere.
  */
 export async function authHeaders({
   fetchImpl = globalThis.fetch,
@@ -287,10 +366,12 @@ export async function authHeaders({
   skewMs = REFRESH_SKEW_MS,
   detach = detachDefault(),
   waitMs = DETACH_WAIT_MS,
+  to = /** @type {string | null} */ (null),
+  env = process.env,
 } = {}) {
-  const key = enforcerKey();
+  const key = enforcerKey({ env, to });
   if (key) return { 'X-API-Key': key };
-  const doc = readCredentials();
+  const doc = boundCredentials(to, env);
   const o = doc?.enforcer?.oauth;
   if (!o?.access_token) return {};
   if (!o.expires_at || fresh(o, now, skewMs)) return bearer(o);
@@ -499,7 +580,7 @@ export async function withCredentialLock(fn, timeoutMs = LOCK_STALE_MS + 1000) {
 }
 
 /** A plain 'sign in again' sentence when the browser sign-in can no longer refresh, else null. */
-export function signInProblem(doc = readCredentials(), nowMs = Date.now()) {
+export function signInProblem(doc = boundCredentials(), nowMs = Date.now()) {
   const o = doc?.enforcer?.oauth;
   if (!o?.access_token || doc.enforcer.api_key) return null;
   const end = Date.parse(o.refresh_expires_at || '');
@@ -527,7 +608,7 @@ export function keyId(key = enforcerKey()) {
 }
 
 /** Whether this install can talk to a control plane at all. */
-export const isFederated = () => enforcerKey() !== null || !!readCredentials()?.enforcer?.oauth?.access_token;
+export const isFederated = () => enforcerKey() !== null || !!boundCredentials()?.enforcer?.oauth?.access_token;
 
 /**
  * A stable, non-secret id for whatever credential is in use: the API key's
@@ -537,7 +618,7 @@ export const isFederated = () => enforcerKey() !== null || !!readCredentials()?.
 export function credentialId() {
   const key = enforcerKey();
   if (key) return keyId(key);
-  const o = readCredentials()?.enforcer?.oauth;
+  const o = boundCredentials()?.enforcer?.oauth;
   if (!o?.client_id) return null;
   return (
     'oauth_' +

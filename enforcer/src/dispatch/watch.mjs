@@ -17,7 +17,8 @@ import { join } from 'node:path';
 import { resolveConfig } from '../config.mjs';
 import { headers as authHeaders } from '../preflight.mjs';
 import { API } from './api.mjs';
-import { readAgentKey } from './agent.mjs';
+import { agentKeyHint, readAgentKey } from './agent.mjs';
+import { dispatchName, routeNotSupported } from './server.mjs';
 import { FOR_VALUES } from './run.mjs';
 import { LEASE_KEY } from './lease.mjs';
 
@@ -87,7 +88,10 @@ const isValueOf = (argv, i) => DISPATCH_VALUE_FLAGS.includes(argv[i - 1]);
  * which it is not started. Returns {start: [graph ids], skipped: [[graph id, why]]}.
  */
 /** The file `enforcer dispatch unpark <graph>` leaves for the watcher: its next pass releases the parked graph and removes it. */
-export const unparkFile = (cfgHome, graph) => join(cfgHome, 'dispatch', String(graph), 'UNPARK');
+export const unparkFile = (cfgHome, graph, base = null) => join(cfgHome, 'dispatch', dispatchName(graph, base), 'UNPARK');
+
+/** The watcher's own state: one file per server, so a watcher on a local app and one on the hosted service run side by side. */
+export const watchFile = (cfgHome, base = null) => join(cfgHome, 'dispatch', `${dispatchName('watch', base)}.json`);
 
 export function pickGraphs(rows, { running = new Set(), backoff = new Map(), parked = new Map(), maxGraphs = 2, now = Date.now() / 1000 } = {}) {
   const start = [];
@@ -211,7 +215,8 @@ export async function lobby(api, forWho = null) {
  */
 export async function followStream(url, hdrs, wake, { signal, fetchImpl = fetch } = {}) {
   const res = await fetchImpl(url, { headers: { ...hdrs, accept: 'text/event-stream' }, signal });
-  if (!res.ok || !res.body) throw new Error(`work stream answered HTTP ${res.status}`);
+  if (!res.ok || !res.body)
+    throw Object.assign(new Error(`work stream answered HTTP ${res.status}`), { status: res.status, body: await res.text?.().catch(() => '') });
   const dec = new TextDecoder();
   let buf = '';
   for await (const chunk of res.body) {
@@ -243,7 +248,7 @@ export class Watcher {
     this.lastPass = null;
     this.lastError = null;
     // graph -> {fingerprint, nodes, since}: exited 6, not started again until the fingerprint changes; kept across restarts
-    this.parked = new Map(Object.entries((deps.cfgHome && readWatchState(deps.cfgHome)?.parked) || {}));
+    this.parked = new Map(Object.entries((deps.cfgHome && readWatchState(deps.cfgHome, deps.base)?.parked) || {}));
     this.toPark = [];
   }
 
@@ -268,7 +273,7 @@ export class Watcher {
   lastLogLine(g) {
     if (!this.d.cfgHome) return '';
     try {
-      const lines = readFileSync(join(this.d.cfgHome, 'dispatch', g, 'dispatcher.log'), 'utf8')
+      const lines = readFileSync(join(this.d.cfgHome, 'dispatch', dispatchName(g, this.d.base), 'dispatcher.log'), 'utf8')
         .trimEnd()
         .split('\n');
       return lines[lines.length - 1] || '';
@@ -299,7 +304,7 @@ export class Watcher {
       const p = g && this.parked.get(g);
       if (!p || fresh.has(g) || running.has(g) || !(Number(r.workers_wanted) > 0)) continue;
       // `enforcer dispatch unpark <graph>`: a person says the cause was fixed somewhere the fingerprint cannot see
-      const flag = this.d.cfgHome && unparkFile(this.d.cfgHome, g);
+      const flag = this.d.cfgHome && unparkFile(this.d.cfgHome, g, this.d.base);
       if (flag && existsSync(flag)) {
         rmSync(flag, { force: true });
         this.parked.delete(g);
@@ -363,7 +368,11 @@ export class Watcher {
       this.lastError = null;
     } catch (e) {
       this.lastError = e.message;
-      this.say(`lobby read failed (${e.message}); retrying next pass`);
+      this.say(
+        routeNotSupported(e)
+          ? 'this server has no work lobby (GET /work), so there is nothing to watch; run enforcer dispatch <graph> for one graph'
+          : `lobby read failed (${e.message}); retrying next pass`,
+      );
       this.save(running);
       return;
     }
@@ -410,8 +419,9 @@ export class Watcher {
     try {
       const dir = join(this.d.cfgHome, 'dispatch');
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const p = join(dir, 'watch.json');
+      const p = watchFile(this.d.cfgHome, this.d.base);
       const rec = {
+        ...(this.d.base ? { server: this.d.base } : {}),
         pid: this.d.pid ?? process.pid,
         for: this.o.for,
         agent: this.o.agent,
@@ -432,9 +442,9 @@ export class Watcher {
 }
 
 /** The watch.json a running watcher wrote, or null. */
-export function readWatchState(cfgHome) {
+export function readWatchState(cfgHome, base = null) {
   try {
-    return JSON.parse(readFileSync(join(cfgHome, 'dispatch', 'watch.json'), 'utf8'));
+    return JSON.parse(readFileSync(watchFile(cfgHome, base), 'utf8'));
   } catch {
     return null;
   }
@@ -462,11 +472,11 @@ export async function main(argv, env = process.env, deps = {}) {
   if (opts.agent) {
     const key = readAgentKey(opts.agent, env);
     if (!key) {
-      process.stderr.write(`enforcer dispatch watch: agent "${opts.agent}" has no key: set ENFORCER_AGENT_KEY or store one in the OS keychain\n`);
+      process.stderr.write(`enforcer dispatch watch: agent "${opts.agent}" has no key: ${agentKeyHint(opts.agent, env)}\n`);
       return 2;
     }
     // the lobby, the stream and each dispatcher's preflight must see the graphs as the agent, not as the operator
-    wenv = { ...env, GRAPH_API_KEY: key };
+    wenv = { ...env, GRAPH_API_KEY: key, ENFORCER_API_KEY: key };
   }
   const cfg = resolveConfig({ env: wenv });
   const api = deps.api || new API(cfg.graphUrl, { headers: () => authHeaders(wenv) });
@@ -474,6 +484,7 @@ export async function main(argv, env = process.env, deps = {}) {
   const w = new Watcher(opts, pass, {
     api,
     env: wenv,
+    base: cfg.baseUrl,
     cfgHome,
     start: deps.start,
     alive: deps.alive,
@@ -481,7 +492,7 @@ export async function main(argv, env = process.env, deps = {}) {
     now: deps.now || (() => Date.now() / 1000),
   });
   w.say(
-    `watching the work lobby${opts.for ? ` for ${opts.for}` : ''}${opts.agent ? ` as agent ${opts.agent}` : ''}; up to ${opts.maxGraphs} dispatcher(s); poll ${opts.poll}s${opts.dryRun ? '; dry run' : ''}`,
+    `watching the work lobby of ${cfg.baseUrl}${opts.for ? ` for ${opts.for}` : ''}${opts.agent ? ` as agent ${opts.agent}` : ''}; up to ${opts.maxGraphs} dispatcher(s); poll ${opts.poll}s${opts.dryRun ? '; dry run' : ''}`,
   );
   if (opts.once) {
     await w.pass_();
@@ -510,6 +521,10 @@ export async function main(argv, env = process.env, deps = {}) {
         delay = 5;
       } catch (e) {
         if (stopping) break;
+        if (routeNotSupported(e)) {
+          w.say(`this server has no work stream; the lobby is read every ${opts.poll}s`);
+          break;
+        }
         w.say(`work stream: ${e.message}; reconnecting in ${delay}s (the ${opts.poll}s poll carries on)`);
       }
       await new Promise((r) => setTimeout(r, delay * 1000));

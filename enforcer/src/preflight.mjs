@@ -6,9 +6,10 @@ import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync 
 import { join, dirname, delimiter, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { authHeaders, signInProblem } from './credentials.mjs';
+import { authHeaders, graphEnvKey, redirected, signInProblem } from './credentials.mjs';
 import { DEFAULT_WORKER_RULES, workerRulesLine } from './dispatch/launch.mjs';
 import { identityCheck, readAgentKey } from './dispatch/agent.mjs';
+import { operatorKey } from './dispatch/server.mjs';
 import { DOT } from '../hooks/claude/paths.mjs';
 import { allowedCommand } from './acceptance-allowlist.mjs';
 import { safeIdent, pyRepr, unsafeIdent } from './dispatch/ident.mjs';
@@ -66,9 +67,15 @@ const pluginVersion = (root) => {
   }
 };
 
-export async function headers(env) {
-  if (env.GRAPH_AUTH_HELPER) {
-    const r = spawnSync(env.GRAPH_AUTH_HELPER.replace(/^~/, homedir()), { shell: true, encoding: 'utf8', timeout: 30000 });
+/**
+ * The headers for a graph call to `to` (default: the graph API of the server in use). When the environment names another
+ * server than this machine's own and brings that server's ENFORCER_API_KEY, that pair is used: a GRAPH_AUTH_HELPER or
+ * GRAPH_API_KEY set up for the usual server would be sent to the wrong one (graphEnvKey).
+ */
+export async function headers(env, { to = null } = /** @type {any} */ ({})) {
+  const pair = redirected({}, env) && env.ENFORCER_API_KEY?.trim();
+  if (env.GRAPH_AUTH_HELPER && !pair) {
+    const r = spawnSync(env.GRAPH_AUTH_HELPER.replace(/^~/, homedir()), { shell: true, encoding: 'utf8', timeout: 30000, env: { ...process.env, ...env } });
     if (r.status !== 0) return {};
     try {
       return JSON.parse(r.stdout || '{}');
@@ -76,9 +83,10 @@ export async function headers(env) {
       return {};
     }
   }
-  if (env.GRAPH_API_KEY) return { 'X-API-Key': env.GRAPH_API_KEY };
+  const key = graphEnvKey(env);
+  if (key) return { 'X-API-Key': key };
   try {
-    return await authHeaders();
+    return await authHeaders({ env, to: to || resolveConfig({ env }).graphUrl });
   } catch {
     return {};
   }
@@ -342,7 +350,7 @@ export async function preflight(
   // 5a identity workers will use
   {
     const agentKey = agent ? readAgentKey(agent, env) : null;
-    const id = identityCheck({ agent, agentKey, nodes: nodes || [], workers, allowBrowserSignin });
+    const id = identityCheck({ agent, agentKey, operatorKey: agent ? null : operatorKey(env), nodes: nodes || [], workers, allowBrowserSignin, env });
     add('identity', id.ok, id.line);
   }
 

@@ -21,14 +21,14 @@ const settle = async (p) => {
 };
 const tmp = () => mkdtempSync(join(tmpdir(), 'enf-mcpcfg-'));
 
-test('launchCmd adds a strict mcp config only when an agent is set', () => {
+test('launchCmd adds a strict mcp config only when the plan made a config file', () => {
   const cfg = join(tmp(), 'mcp-n1.json');
   const withAgent = launchCmd('p', 'opus', { agent: 'Bot', agentBin: 'claude' }, 'n1', { mcpConfig: cfg });
   const i = withAgent.indexOf('--mcp-config');
   assert.ok(i > 0, 'has --mcp-config');
   assert.equal(withAgent[i + 1], cfg);
   assert.ok(withAgent.includes('--strict-mcp-config'));
-  const noAgent = launchCmd('p', 'opus', { agentBin: 'claude' }, 'n1', { mcpConfig: cfg });
+  const noAgent = launchCmd('p', 'opus', { agentBin: 'claude' }, 'n1', {});
   assert.ok(!noAgent.includes('--mcp-config') && !noAgent.includes('--strict-mcp-config'));
   const noFile = launchCmd('p', 'opus', { agent: 'Bot', agentBin: 'claude' }, 'n1', {});
   assert.ok(!noFile.includes('--mcp-config') && !noFile.includes('--strict-mcp-config'));

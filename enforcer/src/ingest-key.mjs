@@ -20,8 +20,8 @@ import { readFileSync, readdirSync, mkdirSync, chmodSync, openSync, writeSync, f
 import { join } from 'node:path';
 import { hostname as osHostname } from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { SHARED_DIR, acquireRefreshLock, authHeaders, credentialId, isFederated, enforcerKey, readCredentials } from './credentials.mjs';
-import { resolveConfig } from './config.mjs';
+import { SHARED_DIR, acquireRefreshLock, authHeaders, credentialId, isFederated, enforcerKey, boundCredentials, redirected } from './credentials.mjs';
+import { resolveConfig, serverSlug } from './config.mjs';
 import { assertSchema, stamp } from './schema.mjs';
 import { apiFetch } from '../lib/api/client.mjs';
 
@@ -142,16 +142,19 @@ function writeIngestKeys(doc) {
   }
 }
 
+// A server the environment names for one process keeps its keys beside the machine's own, not in their place.
+const slot = (harness, base) => (redirected() ? `${harness}@${serverSlug(base) || 'hosted'}` : harness);
+
 function saveEntry(harness, entry) {
   const doc = readIngestKeys();
-  writeIngestKeys({ ...doc, keys: { ...doc.keys, [harness]: entry } });
+  writeIngestKeys({ ...doc, keys: { ...doc.keys, [slot(harness, entry.baseUrl)]: entry } });
 }
 
 /** The cached entry for `harness` when it belongs to this base URL and this sign-in, else null. */
 function cachedEntry(harness, base, owner) {
   let e;
   try {
-    e = readIngestKeys().keys[harness];
+    e = readIngestKeys().keys[slot(harness, base)];
   } catch {
     return null; // a newer file: treat as no cache, and never overwrite it (writes re-check the schema)
   }
@@ -331,7 +334,7 @@ const MINT_SCOPES = [
 ];
 
 /** False only for a browser sign-in whose recorded scopes cannot mint; an API key, or no record, is left to v3. */
-export function signInCanMint(doc = readCredentials()) {
+export function signInCanMint(doc = boundCredentials()) {
   if (enforcerKey()) return true;
   const scope = doc?.enforcer?.oauth?.scope;
   if (typeof scope !== 'string' || !scope.trim()) return true;

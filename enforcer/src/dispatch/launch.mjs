@@ -6,7 +6,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { readFileSync, closeSync, chmodSync, rmSync, readdirSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { openStream, redactFile } from './logs.mjs';
 import { join, delimiter } from 'node:path';
-import { resolveConfig, DEFAULT_BASE_URL, BASE_URL_VAR } from '../config.mjs';
+import { resolveConfig, originOf, DEFAULT_BASE_URL, BASE_URL_VAR } from '../config.mjs';
+import { homeUrl } from '../credentials.mjs';
 import { PROFILE_NAME } from '../../lib/governor/profiles/headless-worker.mjs';
 import { ADAPTERS, HARNESSES, adapterFor } from './harness/index.mjs';
 import { PLUGIN_DIR, pluginDirs, knowsModel } from './harness/common.mjs';
@@ -190,9 +191,10 @@ export const laneId = ({ agent = null, agentKey = null } = {}) => {
  * while its Claude telemetry landed under the agent's, and the console counted one run as two sessions. A lane per account
  * means only that account's processes ever ship it. It persists across runs (its chain continues, it is one install, not one
  * per run), and the operator's config.json is copied in on each launch so shipOn and the local rules still follow the operator.
+ * The copy names the worker's server (`baseUrl`): the operator's centralUrl and ingestUrl belong to the operator's server.
  * Returns the lane path, or null when there is no credential of its own to keep apart.
  */
-export function governorLane(owner, env = process.env) {
+export function governorLane(owner, env = process.env, baseUrl = null) {
   const id = laneId(owner);
   if (!id) return null;
   const base = governorDir(env);
@@ -209,6 +211,7 @@ export function governorLane(owner, env = process.env) {
   } catch {
     /* no operator config: the defaults apply, as they do for the operator */
   }
+  if (cfg && baseUrl) cfg = laneConfig(cfg, baseUrl, env);
   if (cfg) {
     const tmp = join(lane, `.config.${process.pid}.${randomUUID()}.tmp`);
     try {
@@ -220,6 +223,23 @@ export function governorLane(owner, env = process.env) {
   }
   return lane;
 }
+
+/** The operator's governor config for a worker on `baseUrl`: on the operator's own server as it is, elsewhere without the operator's addresses. */
+function laneConfig(text, baseUrl, env) {
+  if (originOf(baseUrl) === originOf(homeUrl({}, env))) {
+    if (originOf(baseUrl) === originOf(DEFAULT_BASE_URL)) return text;
+    // a worker has no saved sign-in to learn its operator's server from, so the config names it
+    return edited(text, (c) => ({ ...c, centralUrl: baseUrl }));
+  }
+  return edited(text, ({ centralUrl: _central, ingestUrl: _ingest, ...rest }) => rest);
+}
+const edited = (text, f) => {
+  try {
+    return JSON.stringify(f(JSON.parse(String(text))));
+  } catch {
+    return text; // not JSON: the governor refuses it as it refuses the operator's
+  }
+};
 
 /** The governor's shipper (lib/governor/core/bin/ship.mjs). */
 export const GOVERNOR_SHIPPER = join(PLUGIN_DIR, 'lib', 'governor', 'core', 'bin', 'ship.mjs');

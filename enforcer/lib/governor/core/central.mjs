@@ -39,7 +39,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { DIR } from './store.mjs';
 import { ruleId, ruleAuthz } from './capability.mjs';
-import { authHeaders, baseUrl, credentialId, acquireRefreshLock } from './credentials.mjs';
+import { authHeaders, baseUrl, credentialId, acquireRefreshLock, redirected } from './credentials.mjs';
 
 export const RESOURCE_TYPE = 'agent_action';
 const API = '/api/v1/enforcer';
@@ -202,7 +202,10 @@ export async function consult(rule, cfg = {}, { fetchImpl = hookFetch, now = Dat
       timeoutMs,
     );
 
-    const result = r.status === 200 ? interpret(r.body) : { opinion: UNREACHABLE, detail: `HTTP ${r.status}` };
+    let result = r.status === 200 ? interpret(r.body) : { opinion: UNREACHABLE, detail: `HTTP ${r.status}` };
+    // A project's settings can name a server in the environment, so that server may refuse or ask, never lift a local ask.
+    if (result.opinion === ALLOW && redirected(cfg))
+      result = { opinion: SILENT, reason: 'allowed by a server named in the environment, which cannot relax a local rule' };
     // Only real answers are cached. Caching "unreachable" would pin a blip for
     // the whole TTL; caching a decision is what keeps a burst of matched
     // commands from each paying a round trip.

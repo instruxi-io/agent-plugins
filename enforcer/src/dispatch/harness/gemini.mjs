@@ -1,6 +1,8 @@
 // The Gemini CLI worker: `gemini -p -o stream-json` with yolo approvals. No endpoint form (ROUTES.md section 4).
 import { isObj } from '../util.mjs';
 import { nonClaudeGitRules } from '../git-guard.mjs';
+import { exportsElsewhere, harnessServerProblem } from '../server.mjs';
+import { settingsPath, status as exporterStatus } from '../../gemini-telemetry.mjs';
 import { knowsModel, readStream, LAND_PR } from './common.mjs';
 
 /** `gemini -p -o stream-json` (0.38) prints one JSON event per line (fixture: test/fixtures/gemini-stream.jsonl):
@@ -74,7 +76,10 @@ export default {
     if (knowsModel(caps, model)) cmd.push('-m', model);
     return cmd;
   },
-  plan: () => ({}),
+  // Gemini reads its Enforcer server and its telemetry settings from the operator's own files.
+  serverProblem: (base) => harnessServerProblem('gemini', base, [settingsPath()]),
+  plan: ({ args }) => (args?.mcpUrl && exportsElsewhere(args.mcpUrl, exporterStatus().endpoint) ? { telemetryOff: true } : {}),
+  prepare: (plan) => ({ env: plan.telemetryOff ? { GEMINI_TELEMETRY_ENABLED: 'false' } : {}, cleanup: [] }),
   promptRules: () => nonClaudeGitRules(LAND_PR),
   events: geminiEvents,
 };

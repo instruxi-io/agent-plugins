@@ -56,7 +56,7 @@ process.env.ENFORCER_BASE_URL = new URL(tokenEndpoint).origin; // the operator n
 
 const oauth = (access, expiresAt, refresh = 'rt-1') => ({
   enforcer: {
-    base_url: 'https://api.example.test',
+    base_url: new URL(tokenEndpoint).origin,
     oauth: {
       access_token: access,
       refresh_token: refresh,

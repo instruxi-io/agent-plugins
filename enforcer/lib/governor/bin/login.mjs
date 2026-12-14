@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { readCredentials, saveCredentials, enforcerKey, SHARED_FILE, authHeaders, withCredentialLock } from '../src/credentials.mjs';
+import { readCredentials, saveCredentials, boundCredentials, enforcerKey, SHARED_FILE, authHeaders, withCredentialLock } from '../src/credentials.mjs';
 import { loadConfig } from '../src/store.mjs';
 import { resolveConfig, flagValue } from '../../../src/config.mjs';
 
@@ -191,7 +191,7 @@ export async function resourcesFor(base, fetchImpl = defaultFetch) {
 const who = (me) => me.person?.primary_email || me.person?.name || me.account_id || 'unknown account';
 
 async function whoAmI(base) {
-  const headers = await authHeaders();
+  const headers = await authHeaders({ to: base });
   if (!headers['X-API-Key'] && !headers.Authorization) return null;
   const r = await defaultFetch(`${base}${API}/auth/me`, { headers, signal: AbortSignal.timeout(10_000) });
   if (!r.ok) return { error: `HTTP ${r.status}` };
@@ -217,16 +217,14 @@ async function main(argv) {
   // environment, then the `centralUrl` setting -- which /config told the user
   // to change for a self-hosted workspace and which this command used to
   // ignore, sending them to the default origin anyway.
-  const rc = resolveConfig({ flag: flagValue(argv) });
-  const base = rc.source === 'default' && loadConfig().centralUrl ? loadConfig().centralUrl.replace(/\/+$/, '') : rc.baseUrl;
+  const base = resolveConfig({ flag: flagValue(argv) }).baseUrl;
 
   if (cmd === 'status') {
-    const doc = readCredentials();
-    if (!doc) {
+    if (!enforcerKey({ to: base }) && !boundCredentials(base)) {
       out('Not signed in to Enforcer. Run /enforcer-governor:login.');
       return;
     }
-    const how = process.env.ENFORCER_API_KEY ? 'the ENFORCER_API_KEY environment variable' : enforcerKey() ? 'an API key' : 'a browser sign-in';
+    const how = process.env.ENFORCER_API_KEY ? 'the ENFORCER_API_KEY environment variable' : enforcerKey({ to: base }) ? 'an API key' : 'a browser sign-in';
     const me = await whoAmI(base).catch(() => ({ error: 'unreachable' }));
     if (!me || me.error) {
       out(`Signed in with ${how}, but Enforcer did not accept it (${me?.error || 'no credential'}). Run /enforcer-governor:login again.`);

@@ -104,6 +104,10 @@ person can make, **ask in the same turn, before you stop**:
    ! graphwatch attend <graph>          # every open item, answered one by one, inline
    ```
 
+   `enforcer dispatch status <graph>` prints these lines filled in for the
+   server in use: copy them from there when the plan is not on the hosted
+   service, because `graphwatch` then needs the server in front of it.
+
    Use the real graph id, gate key and item id, and the gate's own options in
    place of `<decision>`; an override needs its note. A dispatched worker cannot
    ask at all: it records the decision it needs with `graph_remember`

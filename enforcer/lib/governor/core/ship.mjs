@@ -30,7 +30,7 @@ import { join } from 'node:path';
 import { DIR, privateDir, FILE_MODE } from './store.mjs';
 import { pending, markShipped, markFailure, parseHashVersions, noteLegacyShipper } from './outbox.mjs';
 import { receiptHash, versionOf, GENESIS, VERSIONS } from './chain.mjs';
-import { authHeaders, baseUrl, isFederated } from './credentials.mjs';
+import { authHeaders, awayFromHome, homeUrl, ingestBase, isFederated } from './credentials.mjs';
 
 export const RECEIPT_SCOPE = 'enforcer-governor/receipts';
 export const INGEST_PATH = '/api/v1/governance/otlp/v1/logs';
@@ -169,6 +169,9 @@ export async function shipOnce(cfg = {}, { fetchImpl = hookFetch, now = Date.now
   noteLegacyShipper(now());
   if (cfg.shipOn === false) return { skipped: 'shipping is switched off (shipOn)' };
   if (!isFederated()) return { skipped: 'not signed in to Enforcer' };
+  // One record, one server: what this machine recorded for its own server is not sent to the one a shell points at for
+  // a while, and is not marked as shipped there either. A worker with its own credential has a record of its own (the lane).
+  if (awayFromHome(cfg)) return { skipped: `this record belongs to ${homeUrl(cfg)}, and this process talks to another server` };
   const batch = pending(limit);
   if (!batch.lines.length) {
     // Only unparseable lines in range: advance past them so they cannot wedge the queue.
@@ -188,7 +191,7 @@ export async function shipOnce(cfg = {}, { fetchImpl = hookFetch, now = Date.now
     }
     to = batch.ends[count - 1];
   }
-  const url = (cfg.ingestUrl || baseUrl(cfg)).replace(/\/+$/, '') + INGEST_PATH;
+  const url = ingestBase(cfg) + INGEST_PATH;
   try {
     const res = await fetchImpl(url, {
       method: 'POST',

@@ -36,7 +36,7 @@
 // named project replace a guessed one ('?name', see policy.mjs clientFor) but
 // never the reverse.
 import { hookFetch } from './http.mjs';
-import { authHeaders, baseUrl, credentialId } from './credentials.mjs';
+import { authHeaders, ingestBase, credentialId } from './credentials.mjs';
 
 export const ATTRIBUTION_PATH = '/api/v1/governance/ingest/attributions';
 
@@ -99,7 +99,7 @@ export async function attributeSession(
     const headers = await authHeaders({ fetchImpl, now });
     if (!headers['X-API-Key'] && !headers.Authorization) return { sent: false, skipped: 'not signed in to Enforcer' };
     // The same origin the shipper sends receipts to.
-    const url = (cfg.ingestUrl || baseUrl(cfg)).replace(/\/+$/, '') + ATTRIBUTION_PATH;
+    const url = ingestBase(cfg) + ATTRIBUTION_PATH;
     const res = await fetchImpl(url, {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },

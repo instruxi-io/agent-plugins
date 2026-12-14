@@ -785,7 +785,7 @@ test("version check: prints the sign-in's workspace", async () => {
   const jwt = `${b64({ alg: 'none' })}.${b64({ tenant: 'Acme', tenant_id: 't-1', role: 'admin' })}.x`;
   writeFileSync(
     join(env.ENFORCER_HOME, 'credentials.json'),
-    JSON.stringify({ enforcer: { oauth: { access_token: jwt, expires_at: '2099-01-01T00:00:00Z' } } }),
+    JSON.stringify({ enforcer: { base_url: env.ENFORCER_BASE_URL || env.GRAPH_BASE_URL, oauth: { access_token: jwt, expires_at: '2099-01-01T00:00:00Z' } } }),
   );
   rmSync(noticeFile, { force: true });
   out = json(await ss()).hookSpecificOutput.additionalContext;

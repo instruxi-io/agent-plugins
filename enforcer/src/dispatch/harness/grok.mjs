@@ -1,5 +1,8 @@
 // The Grok CLI worker: `grok -p` with Claude-shaped streaming output. No endpoint form (ROUTES.md section 4).
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { isObj } from '../util.mjs';
+import { harnessServerProblem } from '../server.mjs';
 import { nonClaudeGitRules } from '../git-guard.mjs';
 import { knowsModel, readStream, LAND_PR } from './common.mjs';
 import { claudeEvents } from './claude.mjs';
@@ -59,6 +62,8 @@ export default {
     delete out.CLAUDE_PLUGIN_ROOT;
     return out;
   },
+  // Grok reads its Enforcer server from the operator's own config.
+  serverProblem: (base) => harnessServerProblem('grok', base, [join(homedir(), '.grok', 'config.toml')]),
   plan: () => ({}),
   promptRules: () => nonClaudeGitRules(LAND_PR),
   events: grokEvents,
