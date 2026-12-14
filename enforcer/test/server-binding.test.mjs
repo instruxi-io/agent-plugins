@@ -20,7 +20,7 @@ const KEY = 'local-server-key-000000000000000000000000000';
 
 const home = mkdtempSync(join(tmpdir(), 'enf-binding-'));
 for (const k of Object.keys(process.env)) if (/^(ENFORCER|GRAPH|GOVERNOR|OTEL|CLAUDE|CODEX|GEMINI|GROK)_/.test(k)) delete process.env[k];
-Object.assign(process.env, { HOME: home, ENFORCER_HOME: join(home, '.enforcer'), ENFORCER_CONFIG_HOME: join(home, '.config', 'enforcer') });
+Object.assign(process.env, { HOME: home, USERPROFILE: home, ENFORCER_HOME: join(home, '.enforcer'), ENFORCER_CONFIG_HOME: join(home, '.config', 'enforcer') });
 const clean = { ...process.env };
 
 const put = (p, v) => {
