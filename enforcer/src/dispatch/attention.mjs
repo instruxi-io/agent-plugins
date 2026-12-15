@@ -13,6 +13,37 @@ const one = (s) =>
     .trim()
     .slice(0, 200);
 
+/** What a review item is answered with when nothing says otherwise: the list this hint always printed. */
+export const DEFAULT_REVIEW_ACTIONS = ['approve', 'reject', 'override'];
+
+/**
+ * The actions each review kind accepts (any other is 400 invalid_action), for a row that does not list its own. Graph
+ * Watch Lite's queue rows carry `actions`; the hosted queue's rows do not, and this mirrors its validity table
+ * (enforcer-graph internal/review/review.go actionsByKind). verdict_unverified takes approve/reject only while the run
+ * holds its node and accept only while it does not; the server decides which.
+ */
+export const REVIEW_ACTIONS = {
+  observation_review: ['keep', 'merge', 'discard'],
+  contradiction: ['keep_a', 'keep_b', 'keep_both'],
+  verdict_rejected: ['accept', 'rejudge', 'approve'],
+  verdict_unverified: ['accept', 'rejudge', 'approve', 'reject'],
+  output_uncertain: ['dismiss'],
+  verdict_pending: ['approve', 'reject'],
+  low_confidence_rejection: ['approve', 'reject', 'rejudge'],
+  route_undecided: ['approve', 'reject'],
+  rejections_exhausted: ['retry', 'approve'],
+  landing_blocked: ['retry'],
+  a2a_input_required: ['reply', 'fail'],
+  node_over_cap: ['continue', 'split'],
+};
+
+/** A review row's own actions; else its kind's; else null (the answer line falls back to DEFAULT_REVIEW_ACTIONS). */
+export function reviewActions(r) {
+  const own = Array.isArray(r?.actions) ? r.actions.filter((a) => typeof a === 'string' && a) : [];
+  if (own.length) return own;
+  return Object.hasOwn(REVIEW_ACTIONS, r?.kind) ? [...REVIEW_ACTIONS[r.kind]] : null;
+}
+
 /**
  * Everything that needs a person right now: open review items, plus gate nodes that are active with every
  * prerequisite done. `readyIds` (the frontier's ids) also marks a gate decidable when the node carries no
@@ -29,6 +60,7 @@ export function needsYou(nodes, reviewItems = [], readyIds = new Set()) {
       ref: String(ref),
       item: String(r.id ?? ref),
       why: one(r.reason || r.title || r.kind || r.state || 'a verdict needs a person'),
+      actions: reviewActions(r),
     });
   }
   for (const n of nodes) {
@@ -56,11 +88,13 @@ export function newItems(seen, current) {
 /**
  * The command a person runs to answer an item, ready to paste after `!` in Claude Code. A gate's decision must be
  * one of its `data.options` when it declares them (the server refuses anything else); otherwise it is free text and
- * approve|reject are offered. A review item takes approve|reject|override (override needs a note).
+ * approve|reject are offered. A review item takes the actions its row lists, else its kind's (reviewActions); only an
+ * item with neither gets approve|reject|override.
  */
 export function answerCommand(item, graph = '<graph>', gw = 'graphwatch') {
   if (item.kind === 'gate') return `${gw} decide ${graph} ${item.ref} ${(item.options || ['approve', 'reject']).join('|')} --note "<why>"`;
-  return `${gw} resolve ${graph} ${item.item ?? item.ref} approve|reject|override --note "<why>"`;
+  const actions = item.actions?.length ? item.actions : DEFAULT_REVIEW_ACTIONS;
+  return `${gw} resolve ${graph} ${item.item ?? item.ref} ${actions.join('|')} --note "<why>"`;
 }
 
 /**

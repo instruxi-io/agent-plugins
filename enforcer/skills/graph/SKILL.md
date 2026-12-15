@@ -100,7 +100,7 @@ person can make, **ask in the same turn, before you stop**:
 
    ```
    ! graphwatch decide <graph> <gate key> <decision> --note "<why>"
-   ! graphwatch resolve <graph> <item id> approve|reject|override --note "<why>"
+   ! graphwatch resolve <graph> <item id> <action> --note "<why>"   # the item's own actions, e.g. retry|approve for rejections_exhausted
    ! graphwatch attend <graph>          # every open item, answered one by one, inline
    ```
 

@@ -200,7 +200,7 @@ standalone server added with `claude mcp add`). Keep the one your session shows.
 
 A `type: gate` node is decided by a person through `graph_decide` (or the portal), never claimed with `graph_next_work`. If you find yourself holding a gate, report it `cancelled` with a note and tell the person. The report hook attaches the note `this is a gate: decide it with graph_decide, do not report it` and runs no acceptance line for a gate.
 
-An agent that finds a gate ready, or any other item waiting on a person (an open review item, a node failed on a human decision), asks the person in the same turn: with `AskUserQuestion` when the session has it, else by giving the filled-in `! graphwatch decide <graph> <gate> <decision>` / `! graphwatch resolve <graph> <item> approve|reject|override` commands. See the skill's "When a person must answer" section.
+An agent that finds a gate ready, or any other item waiting on a person (an open review item, a node failed on a human decision), asks the person in the same turn: with `AskUserQuestion` when the session has it, else by giving the filled-in `! graphwatch decide <graph> <gate> <decision>` / `! graphwatch resolve <graph> <item> <action>` commands (the item's own actions: `retry|approve` for `rejections_exhausted`, for example; the dispatcher's lines print them). See the skill's "When a person must answer" section.
 
 ## Hooks
 
