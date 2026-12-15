@@ -30,6 +30,8 @@ const nodes = [
   { key: 'g', status: 'ready', type: 'gate', title: 'Human smoke test' },
   { key: 'r', status: 'verifying', type: 'task' },
 ];
+// the open review queue; null = the stub has no review route (404), as before
+let reviewItems = null;
 const srv = http.createServer((req, res) => {
   const send = (c, b) => {
     res.writeHead(c, { 'content-type': 'application/json' });
@@ -37,6 +39,7 @@ const srv = http.createServer((req, res) => {
   };
   if (req.headers['x-api-key'] !== 'good') return send(401, {});
   if (req.url.startsWith('/graphs/g1/nodes')) return send(200, { data: nodes, meta: { total: nodes.length } });
+  if (reviewItems && req.url.startsWith('/graphs/g1/review')) return send(200, { data: reviewItems });
   send(404, {});
 });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -77,6 +80,29 @@ await t('status prints workers, nodes, review items, gates and the last line', a
   assert.match(r.out, /^last line: dispatching g1 with 3 workers/m);
   assert.doesNotMatch(r.out, /failed/);
   console.log(r.out.trimEnd().replace(/^/gm, '    '));
+});
+await t("status answers each review item with its own actions: the row's, else its kind's, else the old list", async () => {
+  nodes.push({ id: 'h1', key: 'held', status: 'needs_review', type: 'task' });
+  reviewItems = [
+    // Graph Watch Lite: the row lists what resolves it
+    { id: 'held:h1:1', node_key: 'held', kind: 'rejections_exhausted', actions: ['retry', 'approve'] },
+    // the hosted queue: no actions on the row, the kind decides
+    { id: 'verdict:r1', node_key: 'r', kind: 'rejections_exhausted' },
+    // a kind this plugin does not know and no actions: the old list
+    { id: 'x:1', node_key: 'r', kind: 'something_new' },
+  ];
+  try {
+    const r = await run(['status', 'g1']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /^review items \(2\):/m, 'a needs_review node is a review item');
+    assert.match(r.out, /^  answer held: ! graphwatch resolve g1 held:h1:1 retry\|approve --note "<why>"$/m);
+    assert.match(r.out, /^  answer r: ! graphwatch resolve g1 verdict:r1 retry\|approve --note "<why>"$/m);
+    assert.match(r.out, /^  answer r: ! graphwatch resolve g1 x:1 approve\|reject\|override --note "<why>"$/m);
+    assert.doesNotMatch(r.out, /<item>/);
+  } finally {
+    nodes.pop();
+    reviewItems = null;
+  }
 });
 await t('stop with no dispatcher running says so', async () => {
   const r = await run(['stop', 'g1']);

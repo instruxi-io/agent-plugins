@@ -10,6 +10,7 @@ import { BASE_URL_VAR, resolveConfig } from './config.mjs';
 import { TIER_MODEL } from './dispatch/model.mjs';
 import { answerInApp, configHome, dispatchDir, dispatchRoot, dispatchStates, graphwatch, isHosted, onServer, takesDecisions } from './dispatch/server.mjs';
 import { strandedReport, strandedLines, workerLogMtime } from './dispatch/stranded.mjs';
+import { answerCommand, needsYou as needsYouItems } from './dispatch/attention.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // no model: without --model each node runs on its tier's model (TIER_MODEL) or its route's, never a forced sonnet
@@ -292,6 +293,16 @@ export function failedLines(n) {
 
 const last = (arr) => (arr.length ? arr[arr.length - 1] : null);
 
+/** The graph's open review items, or null when the queue cannot be read. */
+async function openReviewItems(base, graph, h) {
+  try {
+    const { API } = await import('./dispatch/api.mjs');
+    return await new API(base, { headers: async () => h, retries: 0 }).reviewOpen(graph);
+  } catch {
+    return null;
+  }
+}
+
 /** Plain-language status. Returns the text. */
 export async function statusText(graph, env = process.env) {
   const dir = stateDir(graph, env);
@@ -316,7 +327,10 @@ export async function statusText(graph, env = process.env) {
   const workers = open.filter((n) => n.status === 'running' && !strandedKeys.has(n.key));
   const landing = open.filter((n) => blockedKeys.has(n.key));
   const gates = open.filter((n) => ['gate', 'release'].includes(n.type));
-  const review = open.filter((n) => n.status === 'verifying' || ['rejected', 'escalated'].includes(n.verdict?.state || n.verification?.state));
+  // needs_review: a node held for a person (rejections_exhausted, landing_blocked), whose item the queue lists
+  const review = open.filter(
+    (n) => n.status === 'verifying' || n.status === 'needs_review' || ['rejected', 'escalated'].includes(n.verdict?.state || n.verification?.state),
+  );
   const needsYou = open.filter((n) => gates.includes(n) || review.includes(n) || n.status === 'failed');
   const mins = (n) => {
     const t = Date.parse(n.updated_at || n.started_at || '');
@@ -350,7 +364,13 @@ export async function statusText(graph, env = process.env) {
   if (!review.length) L.push('  none');
   // Every item a person must answer carries the command that answers it, ready to paste after `!`.
   else if (instead) L.push(`  ${instead}`);
-  else L.push(`  answer: ! ${gw} inbox ${graph}  (item ids), then ! ${gw} resolve ${graph} <item> approve|reject|override --note "<why>"`);
+  else {
+    // each open item with the actions it takes (its row's, else its kind's); the generic line when the queue cannot be read
+    const items = await openReviewItems(base, graph, h);
+    const answers = items ? needsYouItems(nodes, items).filter((i) => i.kind === 'review') : [];
+    if (answers.length) for (const i of answers) L.push(`  answer ${i.ref}: ! ${answerCommand(i, graph, gw)}`);
+    else L.push(`  answer: ! ${gw} inbox ${graph}  (item ids), then ! ${gw} resolve ${graph} <item> approve|reject|override --note "<why>"`);
+  }
   L.push(`gates open (${gates.length}):`);
   for (const n of gates) {
     L.push(`  ${n.key}: ${n.title || ''}`);

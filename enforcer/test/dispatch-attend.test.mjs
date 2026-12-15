@@ -78,7 +78,20 @@ test('attention line format', () => {
   const [opt] = needsYou([{ ...gate, data: { ...gate.data, options: ['ship', 'hold'] } }], [], new Set(['g1']));
   assert.equal(answerCommand(opt, 'G'), 'graphwatch decide G sign-off ship|hold --note "<why>"', 'a gate with options offers exactly those');
   const [rev] = needsYou([], [{ id: 'obs:9eca', node_key: 'n1', kind: 'observation_review' }]);
-  assert.equal(answerCommand(rev, 'G'), 'graphwatch resolve G obs:9eca approve|reject|override --note "<why>"', 'a review item is answered by its own id');
+  assert.equal(answerCommand(rev, 'G'), 'graphwatch resolve G obs:9eca keep|merge|discard --note "<why>"', 'a review item is answered by its own id');
+  // rejections_exhausted takes retry|approve: the old fixed list offered reject, which the server refuses (400 invalid_action)
+  const [lite] = needsYou([], [{ id: 'held:n1:1', node_key: 'n1', kind: 'rejections_exhausted', actions: ['retry', 'approve'] }]);
+  assert.equal(answerCommand(lite, 'G'), 'graphwatch resolve G held:n1:1 retry|approve --note "<why>"', "the row's own actions");
+  const [hosted] = needsYou([], [{ id: 'held:n1:1', node_key: 'n1', kind: 'rejections_exhausted' }]);
+  assert.equal(answerCommand(hosted, 'G'), 'graphwatch resolve G held:n1:1 retry|approve --note "<why>"', "no actions on the row: the kind's");
+  const [own] = needsYou([], [{ id: 'v:1', node_key: 'n1', kind: 'verdict_pending', actions: ['approve'] }]);
+  assert.equal(answerCommand(own, 'G'), 'graphwatch resolve G v:1 approve --note "<why>"', 'the row wins over its kind');
+  const [unknown] = needsYou([], [{ id: 'x:1', node_key: 'n1', kind: 'something_new', actions: [] }]);
+  assert.equal(answerCommand(unknown, 'G'), 'graphwatch resolve G x:1 approve|reject|override --note "<why>"', 'neither: the old list');
+  assert.match(
+    attentionLine(lite, 'G'),
+    /^ATTENTION review n1: rejections_exhausted \(answer: ! graphwatch resolve G held:n1:1 retry\|approve --note "<why>"; or all at once/,
+  );
   assert.deepEqual(needsYou([gate], [], new Set()), [], 'a gate whose prerequisites are not done is not yet needed');
   assert.deepEqual(needsYou([{ ...gate, status: 'done' }], [], new Set(['g1'])), []);
 });
