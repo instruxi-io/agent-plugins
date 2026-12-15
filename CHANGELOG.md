@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.15.0
+
+- One server per process: the dispatcher, its workers, the hooks, the governor, files and telemetry all use the server `ENFORCER_BASE_URL` names (else the saved sign-in's), and a key or sign-in is sent only to the server it belongs to, so `ENFORCER_BASE_URL` + `ENFORCER_API_KEY` is all it takes to dispatch against a local or self-hosted server; state for a server other than the hosted one moves to `dispatch/<graph>@<host>-<port>`.
+- The dispatcher takes a worker's run from its claim card's own `run.run_id`, not the first `run_id` in the card: a card that quotes earlier runs first (Graph Watch Lite sorts keys, so `observations` precede `run`) made a relaunched node's done line name the previous session's run, and would have pointed orphan-failing, needs_person flags, verdict settling, codex usage and shutdown at that old run too.
+- ingest-key: `ingestHeaders` takes an optional `now`, and its test runs on the suite's clock (the fixture key expired on the real clock on 2026-11-27, failing CI for every PR).
+- Dispatch preflight gains a `ci-secrets` line (fails when a repo's pull_request workflows read a secret that is neither a repo nor an organization secret; `--allow-missing-ci-secrets` downgrades it to a warning) and a `setup-nodes` line (warns about open `human` nodes with no acceptance line).
+- The dispatcher's attention line and `enforcer dispatch status` answer each review item with the actions it takes (the row's `actions`, as Graph Watch Lite sends them, else its kind's, as the hosted service validates them), so a `rejections_exhausted` item offers `retry|approve` instead of a `reject` the server refuses (400 invalid_action); `approve|reject|override` is printed only for an item with neither, and `status` counts a `needs_review` node as a review item.
+- graph skill: plan-writing rules for setup steps (secrets from CI, acceptance on setup nodes, a canary for new repos, dry run before ready); `/enforcer:dispatch` starts the dispatcher with `--attend`.
+- On a server other than the hosted one that has no accounts, workspaces or file storage (a local Graph Watch Lite), `/enforcer:workspace` says the server has no workspaces (list and current succeed, switch fails) and, when the shell points away from the saved sign-in's server, which server a listing is for; files says the server has no file storage; and doctor, preflight, login status, governor login status and the dispatcher's MCP-down line name that server's key instead of sending the person to `/enforcer:login`. The hosted service's messages are unchanged.
+
 ## 1.14.1
 
 - graph skill: human-run work (deploys, rolls, publishes) is planned as prep/gate/apply/verify nodes, and a gate decides but does no work; `!` commands are only for recording decisions.
