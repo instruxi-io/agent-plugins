@@ -140,6 +140,25 @@ export function denialClass(s) {
   return ['denied', recs[0]];
 }
 
+const RUN_ID = /^[0-9a-f-]{36}$/;
+/**
+ * The run a claim card opened: its `run.run_id`. Not the first run_id in the text: a card also quotes earlier runs
+ * (observations, upstream notes), and a server that sorts keys puts those first. A card that is not JSON (cut short)
+ * still names its own run inside its `run` object; a bare run_id is the last resort.
+ */
+export function claimedRun(text) {
+  try {
+    const j = JSON.parse(text);
+    const d = isObj(j?.data) ? j.data : j;
+    const id = d?.run?.run_id ?? d?.run_id;
+    if (typeof id === 'string' && RUN_ID.test(id)) return id;
+  } catch {
+    /* not JSON: read the text */
+  }
+  const m = /"run"\s*:\s*\{[^{}]*?"run_id"\s*:\s*"([0-9a-f-]{36})"/.exec(text) || /"run_id"\s*:\s*"([0-9a-f-]{36})"/.exec(text);
+  return m ? m[1] : null;
+}
+
 /** turns, result subtype, permission denials, cost, the run id the worker claimed and whether it reported. */
 export function summarize(path, harness = 'claude') {
   const s = {
@@ -207,8 +226,7 @@ export function summarize(path, harness = 'claude') {
         const text = toolText(c.content);
         s.decisions.push(...decisionRecords(text));
         if (claims.has(c.tool_use_id)) {
-          const m = /"run_id"\s*:\s*"([0-9a-f-]{36})"/.exec(text);
-          if (m) s.run_id = m[1];
+          s.run_id = claimedRun(text) || s.run_id;
           s.card_rejection = rejectionOf(text, 'last_rejection') || s.card_rejection;
           const sk = skillsOf(text);
           s.card_skills = sk.length ? sk : s.card_skills;
