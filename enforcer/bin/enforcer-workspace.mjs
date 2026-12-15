@@ -11,7 +11,9 @@
 import { defaultFetch } from '../lib/api/client.mjs';
 import { isMain } from '../src/is-main.mjs';
 import { commandArgs } from '../src/args.mjs';
-import { readCredentials, saveCredentials, authHeaders, homeUrl, withCredentialLock } from '../src/credentials.mjs';
+import { BASE_URL_VAR } from '../src/config.mjs';
+import { readCredentials, saveCredentials, authHeaders, baseUrl, homeUrl, withCredentialLock } from '../src/credentials.mjs';
+import { isHosted, noWorkspacesLine, notServed, sameServer } from '../src/other-server.mjs';
 
 const API = '/api/v1/enforcer';
 const out = (s) => process.stdout.write(s + '\n');
@@ -26,8 +28,47 @@ export function jwtClaims(token) {
 }
 
 // The saved sign-in is what these commands list and move, so they talk to the server it was made for, whatever server the
-// environment names for this shell.
+// environment names for this shell (see servers()).
 const signInServer = () => homeUrl();
+
+/**
+ * The server has no workspace routes (a local app or another server than the hosted one, answering 404 or 405): it
+ * serves one person's graphs. `list` and `current` say so and succeed; `switch` says so and fails.
+ * `home` is the saved sign-in's server when that is another one, so the line can say where its workspaces are.
+ */
+export class NoWorkspaces extends Error {
+  constructor(base, home = null) {
+    super(noWorkspacesLine(base, { home }));
+    this.base = base;
+    this.home = home;
+  }
+}
+
+/** The status /auth/me answers on `base` with whatever credential belongs to it (or none); null when unreachable. */
+async function meStatus(base, fetchImpl, headers = null) {
+  try {
+    const h = headers || (await authHeaders({ fetchImpl, to: base }));
+    // api-used: reads data
+    const r = await fetchImpl(`${base}${API}/auth/me`, { headers: h, signal: AbortSignal.timeout(10_000) });
+    return r.status;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Which server these commands are about: `server`, the saved sign-in's. When this shell names another server than that
+ * (not the hosted one), that server is asked first, and one with no workspace routes is the answer (NoWorkspaces): the
+ * saved sign-in's workspaces are not that server's. Otherwise `shell` names it, so the output can say which server the
+ * listing is for. Hosted: unchanged, nothing is asked here.
+ */
+async function servers(fetchImpl) {
+  const server = signInServer();
+  const shell = baseUrl();
+  if (isHosted(shell) || sameServer(shell, server)) return { server, shell: null };
+  if (notServed(await meStatus(shell, fetchImpl), shell)) throw new NoWorkspaces(shell, readCredentials()?.enforcer ? server : null);
+  return { server, shell };
+}
 const roleOf = (r) => (typeof r === 'string' ? r : r?.slug || r?.name || null);
 
 /** Normalise one membership from /auth/me, whatever it calls its fields. */
@@ -82,9 +123,20 @@ export function resolveWorkspace(rows, query, { fuzzy = false } = {}) {
 
 async function getMe(base, fetchImpl) {
   const headers = await authHeaders({ fetchImpl, to: base });
-  if (!headers.Authorization) throw new Error('not signed in with a browser sign-in (an API key is bound to its own workspace). Run /enforcer:login.');
+  if (!headers.Authorization) {
+    // Another server than the hosted one may have no workspaces at all: ask it before sending anyone to sign in.
+    if (!isHosted(base)) {
+      if (notServed(await meStatus(base, fetchImpl, headers), base)) throw new NoWorkspaces(base);
+      if (!headers['X-API-Key'])
+        throw new Error(
+          `not signed in to ${base}, so it cannot say whether it has workspaces. If it is a local app, set ENFORCER_API_KEY to its key and ask again; if it has workspaces, sign in to it with /enforcer:login.`,
+        );
+    }
+    throw new Error('not signed in with a browser sign-in (an API key is bound to its own workspace). Run /enforcer:login.');
+  }
   // api-used: reads data
   const r = await fetchImpl(`${base}${API}/auth/me`, { headers, signal: AbortSignal.timeout(10_000) });
+  if (notServed(r.status, base)) throw new NoWorkspaces(base);
   if (!r.ok) throw new Error(`Enforcer refused /auth/me (HTTP ${r.status}). Run /enforcer:login.`);
   const j = await r.json();
   return { me: j?.data || j, headers };
@@ -104,9 +156,9 @@ async function getTenants(base, headers, fetchImpl) {
   return (Array.isArray(list) ? list : []).map(normalizeMembership).filter((m) => m.tenant_id);
 }
 
-/** Workspaces for `list`, each with `current` set from the stored JWT's tenant_id. */
+/** Workspaces for `list`, each with `current` set from the stored JWT's tenant_id; the array's `server` and `shell` say whose (servers()). */
 export async function listWorkspaces({ fetchImpl = defaultFetch } = {}) {
-  const base = signInServer();
+  const { server: base, shell } = await servers(fetchImpl);
   const { me, headers } = await getMe(base, fetchImpl);
   const cur = jwtClaims(readCredentials()?.enforcer?.oauth?.access_token).tenant_id || me?.tenant?.id;
   let rows = [];
@@ -118,14 +170,17 @@ export async function listWorkspaces({ fetchImpl = defaultFetch } = {}) {
   // Older servers (or a token with no /auth/tenants) still get the /auth/me view.
   const merged = rows.length ? rows : membershipsOf(me);
   if (cur && !merged.some((m) => m.tenant_id === cur)) merged.push(...membershipsOf(me).filter((m) => m.tenant_id === cur));
-  return merged.map((m) => ({ ...m, current: m.tenant_id === cur }));
+  return Object.assign(
+    merged.map((m) => ({ ...m, current: m.tenant_id === cur })),
+    { server: base, shell },
+  );
 }
 
 /** Switch to a workspace and adopt the token pair it returns. Returns the new membership. */
 export async function switchWorkspace(query, { fetchImpl = defaultFetch, now = Date.now, fuzzy = false } = {}) {
   const rows = await listWorkspaces({ fetchImpl });
-  const target = resolveWorkspace(rows, query, { fuzzy });
-  const base = signInServer();
+  const target = { ...resolveWorkspace(rows, query, { fuzzy }), server: rows.server, shell: rows.shell };
+  const base = rows.server;
   if (target.current) return { ...target, unchanged: true };
   const headers = await authHeaders({ fetchImpl, to: base });
   const r = await fetchImpl(`${base}${API}/auth/tenant/switch`, {
@@ -142,6 +197,7 @@ export async function switchWorkspace(query, { fetchImpl = defaultFetch, now = D
         'If the sign-in lacks the enforcer:workspace.write scope, sign in again with it: /enforcer:login --for work',
     );
   }
+  if (notServed(r.status, base)) throw new NoWorkspaces(base);
   if (!r.ok) throw new Error(`Enforcer refused the switch (HTTP ${r.status}).`);
   const j = await r.json();
   const t = j?.data?.tokens || j?.data || j;
@@ -174,17 +230,24 @@ export async function switchWorkspace(query, { fetchImpl = defaultFetch, now = D
 
 /** Tenant, role, account and expiry of the stored sign-in. */
 export async function currentWorkspace({ fetchImpl = defaultFetch } = {}) {
+  const { server, shell } = await servers(fetchImpl);
   const doc = readCredentials();
   const o = doc?.enforcer?.oauth;
-  if (!o?.access_token) throw new Error('not signed in with a browser sign-in. Run /enforcer:login.');
+  if (!o?.access_token) {
+    if (!isHosted(server)) await getMe(server, fetchImpl); // a server with no workspaces says so; else why it cannot be asked
+    throw new Error('not signed in with a browser sign-in. Run /enforcer:login.');
+  }
   const c = jwtClaims(o.access_token);
   let me = null;
   try {
-    me = (await getMe(signInServer(), fetchImpl)).me;
-  } catch {
+    me = (await getMe(server, fetchImpl)).me;
+  } catch (e) {
+    if (e instanceof NoWorkspaces) throw e;
     /* the token's own claims still say where you are */
   }
   return {
+    server,
+    shell,
     tenant: me?.tenant?.name || c.tenant || null,
     tenant_id: c.tenant_id || me?.tenant?.id || null,
     role: roleOf(me?.role) || c.role || null,
@@ -198,9 +261,28 @@ export async function currentWorkspace({ fetchImpl = defaultFetch } = {}) {
 export const describe = (w) =>
   `Workspace: ${w.tenant || w.name || w.tenant_id} (${w.tenant_id}) · role ${w.role || '?'} · account ${w.account_id || '?'}${w.preset ? ` · preset ${w.preset}${w.scopes != null ? ` (${w.scopes} scopes)` : ''}` : ''}${w.expires_at ? ` · token expires ${w.expires_at}` : ''}`;
 
+/** Which server a listing is for, when this shell names another one; null when they are the same. */
+export const forServer = (x) =>
+  x?.shell ? `Saved sign-in at ${x.server} (this shell's ${BASE_URL_VAR} names ${x.shell}, another server, which this sign-in is never sent to):` : null;
+const noteServer = (x) => {
+  const l = forServer(x);
+  if (l) out(l);
+};
+
 async function main([cmd = 'current', ...rest]) {
+  try {
+    await run(cmd, rest);
+  } catch (e) {
+    if (!(e instanceof NoWorkspaces)) throw e;
+    out(noWorkspacesLine(e.base, { home: e.home, verb: cmd }));
+    process.exitCode = cmd === 'switch' ? 1 : 0;
+  }
+}
+
+async function run(cmd, rest) {
   if (cmd === 'list') {
     const rows = await listWorkspaces();
+    noteServer(rows);
     if (!rows.length) {
       out('No workspaces found for this sign-in.');
       return;
@@ -212,6 +294,7 @@ async function main([cmd = 'current', ...rest]) {
   if (cmd === 'switch') {
     const fuzzy = rest.includes('--fuzzy');
     const t = await switchWorkspace(rest.filter((a) => a !== '--fuzzy').join(' '), { fuzzy });
+    noteServer(t);
     out(
       t.unchanged
         ? `Already in ${t.name || t.tenant_id}.`
@@ -221,7 +304,9 @@ async function main([cmd = 'current', ...rest]) {
     return;
   }
   if (cmd === 'current') {
-    out(describe(await currentWorkspace()));
+    const w = await currentWorkspace();
+    noteServer(w);
+    out(describe(w));
     return;
   }
   out('Usage: /enforcer:workspace list | switch <name|code|tenant_id> | current');

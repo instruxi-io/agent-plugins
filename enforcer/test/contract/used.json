@@ -529,6 +529,18 @@
       "headers": []
     },
     {
+      "id": "bin/enforcer-workspace.mjs GET /auth/me #2",
+      "file": "bin/enforcer-workspace.mjs",
+      "service": "enforcer",
+      "method": "GET",
+      "path": "/auth/me",
+      "sends": [],
+      "reads": [
+        "data"
+      ],
+      "headers": []
+    },
+    {
       "id": "bin/enforcer-workspace.mjs GET /auth/tenants",
       "file": "bin/enforcer-workspace.mjs",
       "service": "enforcer",

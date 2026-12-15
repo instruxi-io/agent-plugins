@@ -10,6 +10,7 @@ import { authHeaders, graphEnvKey, redirected, signInProblem } from './credentia
 import { DEFAULT_WORKER_RULES, workerRulesLine } from './dispatch/launch.mjs';
 import { identityCheck, readAgentKey } from './dispatch/agent.mjs';
 import { operatorKey } from './dispatch/server.mjs';
+import { isHosted, noCredentialFor } from './other-server.mjs';
 import { DOT } from '../hooks/claude/paths.mjs';
 import { allowedCommand } from './acceptance-allowlist.mjs';
 import { safeIdent, pyRepr, unsafeIdent } from './dispatch/ident.mjs';
@@ -19,7 +20,7 @@ import { mergeTarget } from './dispatch/select.mjs';
 const OWN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const DISPATCH_TYPES = 'task,bug,chore,merge,scout,milestone,ops'.split(',');
 export const DEFAULT_GRAPH_BASE = 'https://api.instruxi.dev/api/v1/graph';
-import { resolveConfig } from './config.mjs';
+import { originOf, resolveConfig } from './config.mjs';
 
 const vkey = (v) =>
   v
@@ -204,7 +205,8 @@ export async function preflight(
   const res = [];
   const add = (name, ok, line) => res.push({ name, ok, line });
   const base = resolveConfig({ env }).graphUrl;
-  const FIX = 'sign in: /enforcer:login';
+  // On another server than the hosted one a browser sign-in is not the way in: its key is (noCredentialFor).
+  const FIX = noCredentialFor(base, 'sign in: /enforcer:login');
 
   // 1 credential
   let h = {},
@@ -221,7 +223,9 @@ export async function preflight(
         authed
           ? 'ok'
           : r.status === 401 || r.status === 403
-            ? `${signInProblem() || FIX} (HTTP ${r.status})`
+            ? isHosted(base)
+              ? `${signInProblem() || FIX} (HTTP ${r.status})`
+              : `${originOf(base)} did not accept the key (HTTP ${r.status}): set ENFORCER_API_KEY to a key of that server`
             : `GET /graphs/${graph} returned HTTP ${r.status}`,
       );
     }

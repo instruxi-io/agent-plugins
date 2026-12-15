@@ -67,7 +67,8 @@ test('status never prints a token', () => {
 
 test('status handles a signed-out machine', () => {
   const text = runStatus(null);
-  assert.match(text, /Not signed in to Enforcer/);
+  // the test's server is not the hosted one: the line names its key rather than a browser sign-in (src/other-server.mjs)
+  assert.match(text, /No key for http:\/\/127\.0\.0\.1:9: set ENFORCER_API_KEY/);
   assert.doesNotMatch(text, /Granted scopes/);
 });
 
