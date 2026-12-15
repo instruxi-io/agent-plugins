@@ -58,7 +58,7 @@ export const fileRef = (ref) => (UUID.test(ref) ? { file_id: ref } : { object_ke
 async function call(fetchImpl, base, path, { method = 'GET', query, body, headers = {} } = {}) {
   const url = new URL(base + API + path);
   for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
-  const auth = await authHeaders({ fetchImpl });
+  const auth = await authHeaders({ fetchImpl, to: base });
   if (!Object.keys(auth).length) throw new Error('not signed in to Enforcer. Run /enforcer:login first.');
   const res = await fetchImpl(url, { method, body, headers: { ...auth, 'User-Agent': USER_AGENT, ...headers } });
   const text = await res.text();
@@ -124,7 +124,7 @@ export async function download(ref, opts = {}, { fetchImpl = defaultFetch, base 
   } else {
     const url = new URL(base + API + `/file/${prov}/download`);
     for (const [k, v] of Object.entries(fileRef(ref))) url.searchParams.set(k, v);
-    res = await fetchImpl(url, { headers: { ...(await authHeaders({ fetchImpl })), 'User-Agent': USER_AGENT } });
+    res = await fetchImpl(url, { headers: { ...(await authHeaders({ fetchImpl, to: base })), 'User-Agent': USER_AGENT } });
   }
   if (!res.ok) throw new Error(`download failed: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
   const dest = resolve(opts.out || serverName(res.headers.get('content-disposition')) || basename(ref));

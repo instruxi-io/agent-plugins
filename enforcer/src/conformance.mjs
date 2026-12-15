@@ -141,11 +141,15 @@ export async function main(
   out(`enforcer conformance: targets PROTOCOL ${PROTOCOL}`);
 
   const bad = picked.map((h) => [h, harnessProblem(h, { problem: problem || signInProblem })]);
-  const client = api || (bad.some(([, p]) => p) && !opt('--status') ? null : new API(resolveConfig({}).graphUrl, { headers: authHeaders }));
+  const client =
+    api ||
+    (bad.some(([, p]) => p) && !opt('--status')
+      ? null
+      : new API(resolveConfig({}).graphUrl, { headers: () => authHeaders({ to: resolveConfig({}).graphUrl }) }));
 
   if (opt('--status')) {
     const g = opt('--status');
-    const c = api || new API(resolveConfig({}).graphUrl, { headers: authHeaders });
+    const c = api || new API(resolveConfig({}).graphUrl, { headers: () => authHeaders({ to: resolveConfig({}).graphUrl }) });
     const nodes = await c.nodes(g);
     const by = {};
     for (const n of nodes) {

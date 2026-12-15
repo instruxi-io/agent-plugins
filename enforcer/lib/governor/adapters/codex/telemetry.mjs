@@ -50,7 +50,7 @@
 import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync, chmodSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
-import { baseUrl } from '../../core/credentials.mjs';
+import { ingestBase, redirected } from '../../core/credentials.mjs';
 import { isOff } from '../../core/bool.mjs';
 import { DIR, privateDir } from '../../core/store.mjs';
 import { OTLP_PATH } from '../claude-code/telemetry.mjs';
@@ -364,7 +364,7 @@ function writeConfig(p, text) {
   renameSync(tmp, p);
 }
 
-const origin = (cfg) => String(cfg.ingestUrl || baseUrl(cfg)).replace(/\/+$/, '');
+const origin = (cfg) => ingestBase(cfg);
 /** Where the export goes for a governor config: its ingestUrl, else the Enforcer base URL (the dispatcher's codex workers use it too). */
 export const ingestOrigin = origin;
 
@@ -477,6 +477,7 @@ export async function ensure(cfg = {}, deps = {}) {
   /** @type {{ skipped?: string, changed?: boolean, config?: string, logs?: string, metrics?: string }} */
   let r;
   if (deps.signedIn && !deps.signedIn()) r = { skipped: 'not signed in' };
+  else if (redirected(cfg)) return { skipped: 'the environment names another Enforcer server for this process only; config.toml left alone' };
   else {
     try {
       r = await enable(cfg, deps);

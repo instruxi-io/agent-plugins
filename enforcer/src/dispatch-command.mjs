@@ -1,13 +1,14 @@
 // `enforcer dispatch <graph>|status|stop|--help`: the plain front door to the Node dispatcher (src/dispatch/run.mjs).
 // Outcome words: done, needs you, landing blocked, blocked on CI, over budget. Never "failed" for merged work.
 import { spawn } from 'node:child_process';
-import { existsSync, chmodSync, readdirSync, mkdirSync, openSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, chmodSync, mkdirSync, openSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { headers, allNodes, preflight } from './preflight.mjs';
-import { resolveConfig } from './config.mjs';
+import { BASE_URL_VAR, resolveConfig } from './config.mjs';
 import { TIER_MODEL } from './dispatch/model.mjs';
+import { answerInApp, configHome, dispatchDir, dispatchRoot, dispatchStates, graphwatch, isHosted, onServer, takesDecisions } from './dispatch/server.mjs';
 import { strandedReport, strandedLines, workerLogMtime } from './dispatch/stranded.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -20,7 +21,8 @@ export const HELP = `usage: enforcer dispatch <graph> [--workers N] [--model M] 
        enforcer dispatch watch [--for me|mine] [--agent name] [--max-graphs N]         daemon: keep a dispatcher on every graph the work lobby offers you (watch --help)
        enforcer dispatch unpark <graph-id>                                              let the watcher start a graph it parked after nodes were left for a person
 defaults: ${DEFAULTS.workers} workers, no model cap (each tier's model, or its route's), routes from --routes / ENFORCER_ROUTES / the graph / routes.json, handoff notes ${DEFAULTS.handoff} (--handoff off), warm sessions ${DEFAULTS.warm} (--warm; claude only)
-state: ~/.config/enforcer/dispatch/<graph> (dispatcher.log, pids.json, STOP)
+server: the one ${BASE_URL_VAR} names, else the saved sign-in's, else the hosted service; every command here is about that server
+state: ~/.config/enforcer/dispatch/<graph> (dispatcher.log, pids.json, STOP); <graph>@<host>-<port> for a server other than the hosted one
        enforcer dispatch --dry-run <graph>                                             print the planned launches; launch nothing
 other dispatcher flags pass through; see docs/graph/DISPATCHER.md
 `;
@@ -71,7 +73,8 @@ export function preflightOptions(argv) {
   return o;
 }
 
-export const stateDir = (graph, env = process.env) => join(env.ENFORCER_CONFIG_HOME || join(homedir(), '.config', 'enforcer'), 'dispatch', graph);
+/** The graph's state directory on the server in use (server.mjs dispatchDir). */
+export const stateDir = dispatchDir;
 const readJson = (p) => {
   try {
     return JSON.parse(readFileSync(p, 'utf8'));
@@ -104,12 +107,10 @@ export function dispatcherAlive(graph, env = process.env) {
   return Number.isInteger(pid) && pid > 0 && alive(pid) ? pid : null;
 }
 
-const configHome = (env = process.env) => env.ENFORCER_CONFIG_HOME || join(homedir(), '.config', 'enforcer');
-
 /** The status line for a running `dispatch watch`, or null when none is running. */
 export async function watchLine(env = process.env) {
   const { readWatchState } = await import('./dispatch/watch.mjs');
-  const w = readWatchState(configHome(env));
+  const w = readWatchState(configHome(env), resolveConfig({ env }).baseUrl);
   if (!w?.pid || !alive(w.pid)) return null;
   const parts = [`watch: running (pid ${w.pid})${w.for ? ` for ${w.for}` : ''}${w.agent ? ` as agent ${w.agent}` : ''}`];
   parts.push(`last lobby read ${w.last_pass || 'never'}${w.last_error ? ` (last error: ${w.last_error})` : ''}`);
@@ -294,8 +295,9 @@ const last = (arr) => (arr.length ? arr[arr.length - 1] : null);
 /** Plain-language status. Returns the text. */
 export async function statusText(graph, env = process.env) {
   const dir = stateDir(graph, env);
-  const base = resolveConfig({ env }).graphUrl;
-  const nodes = await allNodes(base, graph, await headers(env));
+  const { baseUrl: server, graphUrl: base } = resolveConfig({ env });
+  const h = await headers(env);
+  const nodes = await allNodes(base, graph, h);
   const log = existsSync(join(dir, 'dispatcher.log')) ? readFileSync(join(dir, 'dispatcher.log'), 'utf8').split('\n').filter(Boolean) : [];
   const pids = readJson(join(dir, 'pids.json'));
   const running = pids?.dispatcher && alive(pids.dispatcher);
@@ -332,6 +334,14 @@ export async function statusText(graph, env = process.env) {
   L.push(`nodes: ${done.length} done, ${open.length} open, ${landing.length} landing blocked, ${needsYou.length} needs you`);
   L.push(`needs you: ${needsYou.length}`);
   for (const n of landing) L.push(`  landing blocked: ${n.key}`);
+  // how a person answers on this server: graphwatch pointed at it, or the app when it takes no decisions over its API
+  const gw = graphwatch(server);
+  let instead = null;
+  if ((review.length || gates.length) && !isHosted(server)) {
+    const { API } = await import('./dispatch/api.mjs');
+    const api = new API(base, { headers: async () => h, retries: 0 });
+    if (!(await takesDecisions((m, p) => api.call(m, p), graph))) instead = answerInApp(server);
+  }
   L.push(`review items (${review.length}):`);
   for (const n of review) {
     L.push(`  ${n.key}: a person must resolve the verdict`);
@@ -339,12 +349,14 @@ export async function statusText(graph, env = process.env) {
   }
   if (!review.length) L.push('  none');
   // Every item a person must answer carries the command that answers it, ready to paste after `!`.
-  else L.push(`  answer: ! graphwatch inbox ${graph}  (item ids), then ! graphwatch resolve ${graph} <item> approve|reject|override --note "<why>"`);
+  else if (instead) L.push(`  ${instead}`);
+  else L.push(`  answer: ! ${gw} inbox ${graph}  (item ids), then ! ${gw} resolve ${graph} <item> approve|reject|override --note "<why>"`);
   L.push(`gates open (${gates.length}):`);
   for (const n of gates) {
     L.push(`  ${n.key}: ${n.title || ''}`);
     const options = Array.isArray(n.data?.options) && n.data.options.length ? n.data.options.join('|') : 'approve|reject';
-    L.push(`    answer: ! graphwatch decide ${graph} ${n.key} ${options} --note "<why>"`);
+    if (instead) L.push(`    ${instead}`);
+    else L.push(`    answer: ! ${gw} decide ${graph} ${n.key} ${options} --note "<why>"`);
   }
   if (!gates.length) L.push('  none');
   L.push(`last line: ${last(log) || '(dispatcher has not written anything yet)'}`);
@@ -356,6 +368,8 @@ export async function stop(graph, env = process.env, waitMs = 600000) {
   const pids = readJson(join(dir, 'pids.json'));
   if (!pids?.dispatcher || !alive(pids.dispatcher)) {
     process.stdout.write(`no dispatcher is running for ${graph}\n`);
+    for (const d of dispatchStates(env).filter((x) => x.graph === graph && alive(x.dispatcher) && onServer(x.server, env)))
+      process.stdout.write(`one runs on ${d.server}: ${onServer(d.server, env)}enforcer dispatch stop ${graph}\n`);
     return 0;
   }
   mkdirSync(dir, { recursive: true });
@@ -386,15 +400,17 @@ export async function main(argv, env = process.env) {
     if (sub === 'status') {
       const graph = rest[0];
       if (!graph) {
-        let names = [];
-        try {
-          names = readdirSync(dirname(stateDir('x', env))).filter((d) => alive(readJson(join(dirname(stateDir('x', env)), d, 'pids.json'))?.dispatcher || 0));
-        } catch {}
+        const live = dispatchStates(env).filter((d) => alive(d.dispatcher));
         const wl = await watchLine(env);
         if (wl) process.stdout.write(`${wl}\n`);
         process.stdout.write(
-          names.length
-            ? names.map((d) => `running: ${d}   (enforcer dispatch status ${d})\n`).join('')
+          live.length
+            ? live
+                .map(
+                  (d) =>
+                    `running: ${d.graph}${onServer(d.server, env) ? ` on ${d.server}` : ''}   (${onServer(d.server, env)}enforcer dispatch status ${d.graph})\n`,
+                )
+                .join('')
             : 'no dispatcher is running; start one with: enforcer dispatch <graph>\n',
         );
         return 0;
@@ -419,7 +435,7 @@ export async function main(argv, env = process.env) {
       }
       const repoRoot = i >= 0 ? rest[i + 1] : join(homedir(), 'apps');
       const { pruneWorktrees, liveWorkerKeys } = await import('./dispatch/prune.mjs');
-      const liveKeys = liveWorkerKeys(dirname(stateDir('x', env)));
+      const liveKeys = liveWorkerKeys(dispatchRoot(env));
       pruneWorktrees(repoRoot, { yes: rest.includes('--yes'), liveKeys });
       return 0;
     }
@@ -432,7 +448,7 @@ export async function main(argv, env = process.env) {
         return 2;
       }
       const { unparkFile } = await import('./dispatch/watch.mjs');
-      const f = unparkFile(configHome(env), graph);
+      const f = unparkFile(configHome(env), graph, resolveConfig({ env }).baseUrl);
       mkdirSync(dirname(f), { recursive: true });
       writeFileSync(f, `${new Date().toISOString()}\n`);
       process.stdout.write(`unpark requested for ${graph}; the watcher releases it on its next pass\n`);

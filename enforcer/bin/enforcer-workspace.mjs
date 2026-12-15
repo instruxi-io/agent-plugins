@@ -11,8 +11,7 @@
 import { defaultFetch } from '../lib/api/client.mjs';
 import { isMain } from '../src/is-main.mjs';
 import { commandArgs } from '../src/args.mjs';
-import { readCredentials, saveCredentials, authHeaders, withCredentialLock } from '../src/credentials.mjs';
-import { resolveConfig } from '../src/config.mjs';
+import { readCredentials, saveCredentials, authHeaders, homeUrl, withCredentialLock } from '../src/credentials.mjs';
 
 const API = '/api/v1/enforcer';
 const out = (s) => process.stdout.write(s + '\n');
@@ -26,7 +25,9 @@ export function jwtClaims(token) {
   }
 }
 
-const baseOf = (doc) => resolveConfig({ saved: doc }).baseUrl;
+// The saved sign-in is what these commands list and move, so they talk to the server it was made for, whatever server the
+// environment names for this shell.
+const signInServer = () => homeUrl();
 const roleOf = (r) => (typeof r === 'string' ? r : r?.slug || r?.name || null);
 
 /** Normalise one membership from /auth/me, whatever it calls its fields. */
@@ -80,7 +81,7 @@ export function resolveWorkspace(rows, query, { fuzzy = false } = {}) {
 }
 
 async function getMe(base, fetchImpl) {
-  const headers = await authHeaders({ fetchImpl });
+  const headers = await authHeaders({ fetchImpl, to: base });
   if (!headers.Authorization) throw new Error('not signed in with a browser sign-in (an API key is bound to its own workspace). Run /enforcer:login.');
   // api-used: reads data
   const r = await fetchImpl(`${base}${API}/auth/me`, { headers, signal: AbortSignal.timeout(10_000) });
@@ -105,8 +106,7 @@ async function getTenants(base, headers, fetchImpl) {
 
 /** Workspaces for `list`, each with `current` set from the stored JWT's tenant_id. */
 export async function listWorkspaces({ fetchImpl = defaultFetch } = {}) {
-  const doc = readCredentials();
-  const base = baseOf(doc);
+  const base = signInServer();
   const { me, headers } = await getMe(base, fetchImpl);
   const cur = jwtClaims(readCredentials()?.enforcer?.oauth?.access_token).tenant_id || me?.tenant?.id;
   let rows = [];
@@ -125,10 +125,9 @@ export async function listWorkspaces({ fetchImpl = defaultFetch } = {}) {
 export async function switchWorkspace(query, { fetchImpl = defaultFetch, now = Date.now, fuzzy = false } = {}) {
   const rows = await listWorkspaces({ fetchImpl });
   const target = resolveWorkspace(rows, query, { fuzzy });
-  const doc = readCredentials();
-  const base = baseOf(doc);
+  const base = signInServer();
   if (target.current) return { ...target, unchanged: true };
-  const headers = await authHeaders({ fetchImpl });
+  const headers = await authHeaders({ fetchImpl, to: base });
   const r = await fetchImpl(`${base}${API}/auth/tenant/switch`, {
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' },
@@ -181,7 +180,7 @@ export async function currentWorkspace({ fetchImpl = defaultFetch } = {}) {
   const c = jwtClaims(o.access_token);
   let me = null;
   try {
-    me = (await getMe(baseOf(doc), fetchImpl)).me;
+    me = (await getMe(signInServer(), fetchImpl)).me;
   } catch {
     /* the token's own claims still say where you are */
   }

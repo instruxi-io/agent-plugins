@@ -6,11 +6,13 @@
 //   1. an explicit flag (--base-url)
 //   2. ENFORCER_BASE_URL
 //   3. base_url saved in ~/.enforcer/credentials.json by the last sign-in
-//   4. DEFAULT_BASE_URL (production)
+//   4. the governor's centralUrl (its config.json), when an organisation runs its own server
+//   5. DEFAULT_BASE_URL (production)
 // GRAPH_BASE_URL is a narrower override of the graph API URL only.
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { readCredentials } from './credentials.mjs';
+import { readFileSync } from 'node:fs';
+import { readCredentials, isSafeBase } from './credentials.mjs';
 
 /** Production origin. credentials.mjs re-exports it. */
 export const DEFAULT_BASE_URL = 'https://api.instruxi.dev';
@@ -93,6 +95,51 @@ export const BASE_URL_VAR = 'ENFORCER_BASE_URL';
 /** The base URL set in the environment, or '' when unset. The only direct read of that variable. */
 export const envBaseUrl = (env = process.env) => env[BASE_URL_VAR] || '';
 
+/** The scheme, host and port of a URL: what "the same server" means everywhere. Null when it is not a URL. */
+export function originOf(u) {
+  try {
+    const { origin } = new URL(String(u));
+    return origin === 'null' ? null : origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The server the governor's config.json names (centralUrl), '' when it names none, the default or one that may not be
+ * used. Read here so the governor and everything else resolve the same server.
+ */
+export function governorCentralUrl(env = process.env) {
+  const u = governorSetting('centralUrl', env);
+  return originOf(u) !== originOf(DEFAULT_BASE_URL) ? u : '';
+}
+
+/** The separate origin this machine's own server takes receipts and telemetry on (ingestUrl), '' when there is none. */
+export const governorIngestUrl = (env = process.env) => governorSetting('ingestUrl', env);
+
+/** A URL in the governor's config.json, '' when it is missing, unreadable or one that may not be used. */
+function governorSetting(name, env) {
+  const home = env.HOME || env.USERPROFILE || homedir();
+  const dir = env.GOVERNOR_HOME || join(env.ENFORCER_CONFIG_HOME || join(home, '.config', 'enforcer'), 'governor');
+  try {
+    const u = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))?.[name];
+    return typeof u === 'string' && isSafeBase(u) ? u : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * How one server is written in a file or directory name ('127.0.0.1-7717'), '' for the hosted service, whose state keeps
+ * the plain names it has always had. `https-` in front tells two servers on one host and port apart.
+ */
+export function serverSlug(base) {
+  const o = originOf(base);
+  if (!o || o === originOf(DEFAULT_BASE_URL)) return '';
+  const u = new URL(o);
+  return `${u.protocol === 'https:' ? 'https-' : ''}${u.host}`.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
 const trim = (s) => String(s).replace(/\/+$/, '');
 
 /** The URLs one base implies. */
@@ -116,7 +163,8 @@ export function resolveConfig({ flag: flagBase, env = process.env, saved } = /**
   if (errors.length) throw errors[0];
   if (flagBase) url(flagBase, '--base-url');
   const doc = saved === undefined ? readCredentials() : saved;
-  const savedBase = doc?.enforcer?.base_url;
+  const savedBase = doc?.enforcer?.base_url && isSafeBase(doc.enforcer.base_url) ? doc.enforcer.base_url : '';
+  const central = flagBase || envBaseUrl(env) || savedBase ? '' : governorCentralUrl(env);
   let base, source;
   if (flagBase) {
     base = flagBase;
@@ -127,6 +175,9 @@ export function resolveConfig({ flag: flagBase, env = process.env, saved } = /**
   } else if (savedBase) {
     base = savedBase;
     source = 'saved credentials';
+  } else if (central) {
+    base = central;
+    source = 'governor config';
   } else {
     base = DEFAULT_BASE_URL;
     source = 'default';

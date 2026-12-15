@@ -56,7 +56,7 @@ import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { claudeSettingsPath } from '../../../../hooks/claude/paths.mjs';
-import { SHARED_DIR, baseUrl } from '../../core/credentials.mjs';
+import { SHARED_DIR, ingestBase, redirected } from '../../core/credentials.mjs';
 import { isOff } from '../../core/bool.mjs';
 
 const home = () => process.env.HOME || process.env.USERPROFILE || homedir();
@@ -198,8 +198,11 @@ export function status() {
   };
 }
 
+/** Why an on-by-default setup leaves a harness's own settings alone: they outlive the shell that names the other server. */
+export const REDIRECTED = 'the environment names another Enforcer server for this process only; settings left alone';
+
 /** The endpoint enable() writes for this config. */
-export const endpointFor = (cfg = {}) => (cfg.ingestUrl || baseUrl(cfg)).replace(/\/+$/, '') + OTLP_PATH;
+export const endpointFor = (cfg = {}) => ingestBase(cfg) + OTLP_PATH;
 
 /**
  * Turn Claude Code's export on unless it is off, already ours, or someone else's. Returns
@@ -224,6 +227,7 @@ export function ensure(cfg = {}, { signedIn = null, env = process.env } = {}) {
     const shared = join(home(), '.enforcer');
     if (env.ENFORCER_HOME && resolve(String(env.ENFORCER_HOME)) !== resolve(shared))
       return { skipped: `ENFORCER_HOME is not the shared ${shared} (a dispatched worker's own home); settings left alone` };
+    if (redirected(cfg)) return { skipped: REDIRECTED };
     const s = readSettings();
     const e = s.env || {};
     const helper = typeof s.otelHeadersHelper === 'string' ? s.otelHeadersHelper : '';

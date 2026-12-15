@@ -3,7 +3,8 @@
 // retries, identity headers and error shape are decided in one place.
 //
 // Credentials: resolved by src/credentials.mjs authHeaders(): an API key
-// (ENFORCER_API_KEY / saved key) beats a saved OAuth token.
+// (ENFORCER_API_KEY / saved key) beats a saved OAuth token. A credential is added only when the
+// URL is on the server it belongs to.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { authHeaders } from '../../src/credentials.mjs';
@@ -55,7 +56,7 @@ export async function apiFetch(url, init = {}, o = {}) {
   if (typeof fetchImpl !== 'function') throw new ApiError({ detail: 'no fetch in this runtime' });
   const requestId = randomUUID();
   const headers = {
-    ...(auth ? await authHeaders({ fetchImpl }) : {}),
+    ...(auth ? await authHeaders({ fetchImpl, to: String(url) }) : {}),
     ...(init.headers || {}),
     'X-Graph-Client': clientHeader(hooks),
     'X-Request-Id': requestId,

@@ -6,7 +6,7 @@ import { join, normalize } from 'node:path';
 import { homedir } from 'node:os';
 import { readdirSync } from 'node:fs';
 import { stateBase } from './state.mjs';
-import { readCredentials, enforcerKey } from './credentials.mjs';
+import { readCredentials, boundCredentials, enforcerKey, homeUrl } from './credentials.mjs';
 import { resolveConfig, validateEnv } from './config.mjs';
 import { codexHookTrustCheck } from './codex-hook-trust.mjs';
 
@@ -148,9 +148,16 @@ export async function runChecks({ fetchImpl = defaultFetch, network = true, plat
   const envErrors = validateEnv();
   add('environment variables valid', { ok: !envErrors.length, detail: envErrors.length ? envErrors.map((e) => e.message).join('; ') : 'ok' });
   const cred = readCredentials();
+  const usable = boundCredentials();
   add('credentials present', {
-    ok: !!(enforcerKey() || cred?.enforcer?.oauth?.access_token),
-    detail: enforcerKey() ? 'API key in environment' : cred?.enforcer?.oauth?.access_token ? 'browser sign-in' : 'none; run /enforcer:login',
+    ok: !!(enforcerKey() || usable?.enforcer?.oauth?.access_token),
+    detail: enforcerKey()
+      ? 'API key in environment'
+      : usable?.enforcer?.oauth?.access_token
+        ? 'browser sign-in'
+        : cred?.enforcer && !usable
+          ? `none for this server; the saved sign-in is for ${homeUrl()}`
+          : 'none; run /enforcer:login',
   });
   if (network) {
     const base = resolveConfig({ saved: cred }).baseUrl;

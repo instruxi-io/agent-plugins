@@ -23,8 +23,18 @@ import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { currentWorkspace, describe } from './enforcer-workspace.mjs';
-import { readCredentials, saveCredentials, legacyCredentialFile, enforcerKey, SHARED_FILE, authHeaders, withCredentialLock } from '../src/credentials.mjs';
-import { resolveConfig, flagValue } from '../src/config.mjs';
+import {
+  readCredentials,
+  saveCredentials,
+  legacyCredentialFile,
+  enforcerKey,
+  boundCredentials,
+  homeUrl,
+  SHARED_FILE,
+  authHeaders,
+  withCredentialLock,
+} from '../src/credentials.mjs';
+import { BASE_URL_VAR, resolveConfig, flagValue } from '../src/config.mjs';
 import { onLogin as geminiOnLogin, statusLine as geminiStatusLine } from '../src/gemini-telemetry.mjs';
 
 const API = '/api/v1/enforcer';
@@ -460,7 +470,7 @@ const who = (me) => me.person?.primary_email || me.person?.name || me.account_id
 
 /** Who Enforcer says the credential is (GET auth/me): the acceptance check behind `status`, and the probe after a sign-in. */
 export async function whoAmI(base, { headers, fetchImpl = defaultFetch } = {}) {
-  headers = headers || (await authHeaders());
+  headers = headers || (await authHeaders({ to: base }));
   if (!headers['X-API-Key'] && !headers.Authorization) return null;
   const r = await fetchImpl(`${base}${API}/auth/me`, { headers, signal: AbortSignal.timeout(10_000) });
   if (!r.ok) return { error: `HTTP ${r.status}`, status: r.status };
@@ -603,18 +613,30 @@ async function main(rawArgv) {
   const [cmd, arg] = parseLoginArgs(argv);
   // The environment base URL wins (switch deployments without editing a file), then the
   // origin the saved sign-in was made against, then the public one.
-  const base = resolveConfig({ flag: flagValue(rawArgv) }).baseUrl;
+  const flag = flagValue(rawArgv);
+  const base = resolveConfig({ flag }).baseUrl;
+  if (flag) process.env[BASE_URL_VAR] = base; // one server for everything this process does
 
   if (cmd === 'status') {
-    const doc = readCredentials();
-    if (!doc) {
-      out('Not signed in to Enforcer. Run /enforcer:login.');
+    const doc = boundCredentials(base);
+    const elsewhere = !doc && readCredentials()?.enforcer ? homeUrl() : null;
+    if (!doc && !enforcerKey({ to: base })) {
+      out(
+        elsewhere
+          ? `Not signed in to ${base}: the saved sign-in is for ${elsewhere} and is only used there. Set ENFORCER_API_KEY to a key of ${base}, or unset ${BASE_URL_VAR}.`
+          : 'Not signed in to Enforcer. Run /enforcer:login.',
+      );
       return;
     }
     const how = process.env.ENFORCER_API_KEY ? 'the ENFORCER_API_KEY environment variable' : enforcerKey() ? 'an API key' : 'a browser sign-in';
     const me = await whoAmI(base).catch(() => ({ error: 'unreachable' }));
-    const life = signInLifeLine(doc.enforcer?.oauth, Date.now());
-    const scopes = scopeLines(doc.enforcer?.oauth?.scope);
+    const life = signInLifeLine(doc?.enforcer?.oauth, Date.now());
+    const scopes = doc ? scopeLines(doc.enforcer?.oauth?.scope) : [];
+    // a local or older server may have no accounts to name; that says nothing about the key
+    if (me?.status === 404) {
+      out(`Using ${how} for ${base}. This server does not say who it belongs to (no /auth/me), so the key was not checked.`);
+      return;
+    }
     if (!me || me.error) {
       out(`Signed in with ${how}, but Enforcer did not accept it (${me?.error || 'no credential'}). Run /enforcer:login again.`);
       if (life) out(life);
@@ -624,7 +646,8 @@ async function main(rawArgv) {
     out(`Signed in to ${base} with ${how} as ${who(me)} (${me.role?.slug || 'unknown role'}, tenant ${me.tenant?.name || me.tenant?.id || '?'}).`);
     if (life) out(life);
     for (const l of scopes) out(l);
-    out(`Shared by every Enforcer plugin on this machine: ${SHARED_FILE()}`);
+    if (doc) out(`Shared by every Enforcer plugin on this machine: ${SHARED_FILE()}`);
+    if (elsewhere) out(`The saved sign-in in ${SHARED_FILE()} is for ${elsewhere}; it is not sent here.`);
     const gemini = geminiStatusLine();
     if (gemini) out(gemini);
     return;
@@ -656,7 +679,7 @@ async function main(rawArgv) {
       // Revoke the refresh token server-side when the server advertises an endpoint.
       if (oauth?.refresh_token) {
         try {
-          const meta = await discover(base);
+          const meta = await discover(homeUrl()); // the server the token is for, whatever server the environment names
           if (meta.revocation_endpoint) {
             const body = new URLSearchParams({ token: oauth.refresh_token, token_type_hint: 'refresh_token' });
             if (oauth.client_id) body.set('client_id', oauth.client_id);
@@ -760,6 +783,7 @@ async function main(rawArgv) {
     }
     // Read before the save: the notice revokes the sign-in this one replaces.
     const previous = readCredentials()?.enforcer?.oauth || null;
+    const previousServer = homeUrl();
     // The sign-in REPLACES any saved API key. authHeaders prefers a key when
     // both exist, so keeping it would leave both tools acting as the key's
     // account while this command reported the person who just signed in.
@@ -778,7 +802,7 @@ async function main(rawArgv) {
           };
     // Under the refresh lock: a refresh in flight must not write the pair this sign-in replaces back over it.
     await withCredentialLock(() => saveCredentials({ ...doc, enforcer: { ...kept, base_url: base, oauth: signIn, oauth_client } }));
-    const notice = await replacementNotice(previous, oauth, base);
+    const notice = await replacementNotice(previous, oauth, previousServer);
     out(me && !me.error ? `Signed in as ${who(me)}.` : 'Signed in.');
     for (const line of probe.lines) out(line);
     const granted = String(oauth.scope || '')

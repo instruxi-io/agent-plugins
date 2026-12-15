@@ -58,14 +58,19 @@ export function newItems(seen, current) {
  * one of its `data.options` when it declares them (the server refuses anything else); otherwise it is free text and
  * approve|reject are offered. A review item takes approve|reject|override (override needs a note).
  */
-export function answerCommand(item, graph = '<graph>') {
-  if (item.kind === 'gate') return `graphwatch decide ${graph} ${item.ref} ${(item.options || ['approve', 'reject']).join('|')} --note "<why>"`;
-  return `graphwatch resolve ${graph} ${item.item ?? item.ref} approve|reject|override --note "<why>"`;
+export function answerCommand(item, graph = '<graph>', gw = 'graphwatch') {
+  if (item.kind === 'gate') return `${gw} decide ${graph} ${item.ref} ${(item.options || ['approve', 'reject']).join('|')} --note "<why>"`;
+  return `${gw} resolve ${graph} ${item.item ?? item.ref} approve|reject|override --note "<why>"`;
 }
 
-/** The one line for an item: what needs a person, and the exact command that answers it. */
-export function attentionLine(item, graph = '<graph>') {
-  return `ATTENTION ${item.kind} ${item.ref}: ${item.why} (answer: ! ${answerCommand(item, graph)}; or all at once: ! graphwatch attend ${graph})`;
+/**
+ * The one line for an item: what needs a person, and the exact command that answers it. `gw` is how graphwatch is started
+ * for the server in use (server.mjs graphwatch); `instead` says where to answer when the server has no route for it.
+ */
+export function attentionLine(item, graph = '<graph>', { gw = 'graphwatch', instead = null } = {}) {
+  const head = `ATTENTION ${item.kind} ${item.ref}: ${item.why}`;
+  if (instead) return `${head} (${instead})`;
+  return `${head} (answer: ! ${answerCommand(item, graph, gw)}; or all at once: ! ${gw} attend ${graph})`;
 }
 
 const seenPath = (stateDir) => join(stateDir, 'attention-seen.json');

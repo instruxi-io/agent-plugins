@@ -13,7 +13,8 @@ import { loadEvidence, stripInternal, stripRunner, selectEvidence, mergeEvidence
 import { redact } from '../redact.mjs';
 import { OUTPUT_CLIP } from '../clip.mjs';
 import { apiFetch } from '../../../lib/api/client.mjs';
-import { authHeaders } from '../../credentials.mjs';
+import { authHeaders, redirected } from '../../credentials.mjs';
+import { originOf } from '../../config.mjs';
 import { runEvidence } from '../../evidence-run.mjs';
 import { isCheckRow, rowLabel } from '../../repo-checks.mjs';
 // Which lines run is decided by the one shared allow list (src/acceptance-allowlist.mjs), through runEvidence.
@@ -244,9 +245,11 @@ export const filesBaseUrl = (cfg) =>
     .replace(/\/+$/, '');
 const providerCache = new Map();
 
-async function authFor(cfg) {
-  if (cfg && cfg.api_key) return { 'X-API-Key': cfg.api_key };
-  return authHeaders();
+/** The key for the files service at `base`: the graph's own when it is the same server, or one the operator named in the environment beside it. */
+async function authFor(cfg, base) {
+  const named = !!process.env.GRAPH_FILES_BASE_URL && !redirected();
+  if (cfg && cfg.api_key && (named || originOf(base) === originOf(cfg.base_url))) return { 'X-API-Key': cfg.api_key };
+  return authHeaders({ to: base });
 }
 const freq = (url, init, auth, ms) =>
   apiFetch(url, { ...init, headers: { ...auth, Accept: 'application/json', ...(init.headers || {}) } }, { timeoutMs: ms, retries: 0 });
@@ -255,7 +258,7 @@ export async function uploadFullOutput(text, cfg, timeoutMs = UPLOAD_BUDGET_MS) 
   try {
     const base = filesBaseUrl(cfg);
     if (!base || timeoutMs <= 0) return null;
-    const auth = await authFor(cfg);
+    const auth = await authFor(cfg, base);
     if (!Object.keys(auth).length) return null;
     let prov = providerCache.get(base);
     if (!prov) {

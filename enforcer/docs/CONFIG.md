@@ -7,7 +7,29 @@ One resolver, `src/config.mjs`, decides which server every component talks to. T
 1. an explicit flag (`--base-url`, accepted by `login`)
 2. `ENFORCER_BASE_URL`
 3. `base_url` saved in `~/.enforcer/credentials.json` by the last sign-in
-4. `https://api.instruxi.dev`
+4. `centralUrl` in the governor's `config.json`, when it names a server other than production
+5. `https://api.instruxi.dev`
+
+## One server per process, and each credential only to its own server
+
+Everything a process does goes to the one server above: graph, MCP, files, governor, telemetry and the dispatcher's workers.
+
+- `ENFORCER_API_KEY` belongs to the server in use. It is sent to no other address, including the one in `.mcp.json`.
+- The saved sign-in (or saved key) belongs to the server it was saved for. With `ENFORCER_BASE_URL` naming another server and no key, calls are unauthenticated rather than made with the saved sign-in.
+- When `ENFORCER_BASE_URL` names a server other than the saved sign-in's and `ENFORCER_API_KEY` is set, that pair wins over `GRAPH_API_KEY` and `GRAPH_AUTH_HELPER`, which are most likely the usual server's.
+- `GRAPH_BASE_URL` on another origin needs its own `GRAPH_API_KEY` (or helper).
+- `centralUrl` and `ingestUrl` in the governor's config apply to this machine's own server, and receipts recorded for that server are not shipped to another one the environment names.
+- A harness's telemetry settings on disk are not rewritten because one shell names another server.
+
+### A local app and back
+
+```sh
+export ENFORCER_BASE_URL=http://127.0.0.1:7717
+export ENFORCER_API_KEY="$(cat ~/.config/graphwatch-lite/token)"   # the app's token
+enforcer dispatch <graph>
+
+unset ENFORCER_BASE_URL ENFORCER_API_KEY                            # the saved sign-in's server again
+```
 
 From one base the resolver derives: MCP `<base>/mcp`, graph `<base>/api/v1/graph` (or `GRAPH_BASE_URL`), files `<base>/api/v1/files`, governance `<base>/api/v1/governance`. The state dir is `ENFORCER_STATE_DIR`, else `CLAUDE_PLUGIN_DATA`, else `<config home>/sessions/<harness>`.
 
@@ -18,7 +40,7 @@ Every variable below is checked. A malformed value is a named error (`GRAPH_HOOK
 | Variable | Default | Meaning |
 |---|---|---|
 | `ENFORCER_BASE_URL` | `https://api.instruxi.dev` | Server origin. Beats the saved sign-in; set it for a self-hosted server. |
-| `ENFORCER_API_KEY` | none | API key used as the credential; beats a browser sign-in. |
+| `ENFORCER_API_KEY` | none | API key for the server in use; beats a browser sign-in. Sent to no other server. |
 | `ENFORCER_HOME` | `~/.enforcer` | Directory holding the shared `credentials.json`. |
 | `ENFORCER_CONFIG_HOME` | `~/.config/enforcer` | Root of per-user plugin state. |
 | `ENFORCER_STATE_DIR` | `<config home>/sessions/<harness>` | Session state (graph runs, captured evidence). |
@@ -45,4 +67,4 @@ Set by the harness, not configuration: `CLAUDE_PLUGIN_ROOT`, `CLAUDE_CONFIG_DIR`
 
 ## MCP server
 
-`.mcp.json` registers production's `/mcp`, because a static file cannot read the resolver. For another server follow `docs/SELF_HOSTED.md`.
+`.mcp.json` registers production's `/mcp`, because a static file cannot read the resolver. Dispatched workers do not depend on it: on another server each gets an MCP config of its own. For another server follow `docs/SELF_HOSTED.md`.

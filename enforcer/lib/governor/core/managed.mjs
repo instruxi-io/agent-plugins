@@ -24,11 +24,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXED_DIR, privateDir, FILE_MODE } from './store.mjs';
 import { normalizeBooleans, isOn, isOff } from './bool.mjs';
-import { baseUrl, authHeaders, credentialId } from './credentials.mjs';
+import { authHeaders, baseUrl, credentialId, ingestBase, redirected, serverSlug } from './credentials.mjs';
 
 // FIXED_DIR, not DIR: GOVERNOR_HOME and ENFORCER_CONFIG_HOME redirect the
 // governor's own records, never the organisation floor (store.mjs).
-const CACHE = join(FIXED_DIR, 'managed-settings.json');
+const OWN_CACHE = join(FIXED_DIR, 'managed-settings.json');
+// A server the environment points this process at keeps a floor of its own beside it, so it can neither replace nor
+// drop the floor of the machine's own organisation: readManaged applies both.
+const CACHE = () => (redirected() ? join(FIXED_DIR, `managed-settings@${serverSlug(baseUrl()) || 'hosted'}.json`) : OWN_CACHE);
 const PATH = '/api/v1/governance/settings';
 
 // A day. The cache is refreshed on every SessionStart, so this is the ceiling
@@ -193,7 +196,7 @@ const REFRESH_MS = 60 * 60 * 1000;
 
 export function stale({ now = Date.now } = {}) {
   try {
-    const d = JSON.parse(readFileSync(CACHE, 'utf8'));
+    const d = JSON.parse(readFileSync(CACHE(), 'utf8'));
     return d.cred !== credentialId() || now() - (d.at || 0) > REFRESH_MS;
   } catch {
     return true;
@@ -209,9 +212,18 @@ function noteStale() {
   } catch {}
 }
 
+/** The floor in force: the organisation's, and with it the one of a server the environment names (stricter wins). */
 export function readManaged({ now = Date.now } = {}) {
+  const own = readFloor(OWN_CACHE, now);
+  if (CACHE() === OWN_CACHE) return own;
+  const there = readFloor(CACHE(), now);
+  const both = { ...there, ...merge(own, there) };
+  return own.stale || there.stale ? Object.defineProperty(both, 'stale', { value: true, enumerable: false }) : both;
+}
+
+function readFloor(file, now) {
   try {
-    const d = JSON.parse(readFileSync(CACHE, 'utf8'));
+    const d = JSON.parse(readFileSync(file, 'utf8'));
     if (!d || typeof d.settings !== 'object' || d.settings === null) return {};
     const settings = normalizeBooleans(d.settings, 'organisation settings');
     // Fetched with a different credential: stale() sends SessionStart back to
@@ -232,7 +244,7 @@ export function readManaged({ now = Date.now } = {}) {
 function writeManaged(settings, at) {
   try {
     privateDir(FIXED_DIR);
-    writeFileSync(CACHE, JSON.stringify({ at, cred: credentialId(), settings }), { mode: FILE_MODE });
+    writeFileSync(CACHE(), JSON.stringify({ at, cred: credentialId(), settings }), { mode: FILE_MODE });
   } catch {
     /* a cache we cannot write is a floor we do not apply */
   }
@@ -250,7 +262,7 @@ export async function refresh(cfg = {}, { fetchImpl = hookFetch, now = Date.now,
   try {
     const headers = await authHeaders({ fetchImpl, now });
     if (!headers['X-API-Key'] && !headers.Authorization) return { ok: false, detail: 'not signed in to Enforcer' };
-    const base = (cfg.ingestUrl || baseUrl(cfg)).replace(/\/+$/, '');
+    const base = ingestBase(cfg);
     const res = await fetchImpl(`${base}${PATH}`, { headers, signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return { ok: false, detail: `HTTP ${res.status}` };
     const body = await res.json();

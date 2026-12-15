@@ -36,7 +36,7 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { SHARED_DIR } from './credentials.mjs';
+import { SHARED_DIR, redirected } from './credentials.mjs';
 import { resolveConfig } from './config.mjs';
 
 export const HARNESS = 'gemini-cli';
@@ -139,6 +139,8 @@ async function loadIngest() {
 export async function enable({ env = process.env, home = undefined, shared = SHARED_DIR(), explicit = false, ingest = null, baseUrl = null } = {}) {
   const o = { env, ...(home ? { home } : {}) };
   if (!explicit && optedOut(shared)) return { skipped: 'off', settings: settingsPath(o), env: envPath(o) };
+  // Gemini's settings outlive the shell that names another server for a while: only the explicit command writes them then
+  if (!explicit && !baseUrl && redirected({}, env)) return { skipped: 'redirected', settings: settingsPath(o), env: envPath(o) };
   if (explicit) rmSync(optOutPath(shared), { force: true });
   const { ensureIngestKey, OTLP_BASE } = ingest || (await loadIngest());
   const base = baseUrl || resolveConfig({ env }).baseUrl;

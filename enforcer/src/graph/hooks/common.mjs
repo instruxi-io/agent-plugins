@@ -2,7 +2,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { stateBase, privateDir, privateWrite } from '../state.mjs';
-import { readCredentials } from '../../credentials.mjs';
+import { baseUrl, boundCredentials, enforcerKey, graphEnvKey, readCredentials } from '../../credentials.mjs';
 import { envBaseUrl } from '../../config.mjs';
 import { DEFAULT_BASE } from './version-check.mjs';
 import { LEGACY_PROJECT_CONFIG } from '../../../hooks/claude/paths.mjs';
@@ -73,15 +73,16 @@ export function findConfig(start) {
   if (env.GRAPH_ID) cfg.graph_id = env.GRAPH_ID;
   if (env.GRAPH_BASE_URL) cfg.base_url = env.GRAPH_BASE_URL;
   if (envBaseUrl(env)) cfg.base_url = envBaseUrl(env);
-  cfg.api_key = env[cfg.api_key_env || 'GRAPH_API_KEY'] || env.GRAPH_API_KEY || '';
+  const named = cfg.api_key_env && cfg.api_key_env !== 'GRAPH_API_KEY' ? env[cfg.api_key_env] : '';
+  cfg.api_key = named || graphEnvKey(env) || '';
   const doc = cfg.api_key ? null : readCredentials();
   if (!cfg.base_url && doc) cfg.base_url = doc.enforcer?.base_url || '';
-  // base_url is the HOST ROOT (https://api.instruxi.dev): src/graph/http.mjs appends /api/v1/graph. A dispatched worker (GRAPH_ID set) with no base anywhere falls back to the default host.
-  if (!cfg.base_url && env.GRAPH_ID) cfg.base_url = DEFAULT_BASE;
+  // base_url is the HOST ROOT (https://api.instruxi.dev): src/graph/http.mjs appends /api/v1/graph. A dispatched worker (GRAPH_ID set) with no base anywhere falls back to the server this machine is set up for.
+  if (!cfg.base_url && env.GRAPH_ID) cfg.base_url = baseUrl();
   cfg.base_url = String(cfg.base_url || '').replace(/\/+$/, '');
   if (!cfg.graph_id || !cfg.base_url) return null;
-  const e = doc?.enforcer || {};
-  if (!cfg.api_key && !(env.ENFORCER_API_KEY || e.api_key || e.oauth?.access_token)) return null;
+  // the sign-in counts only on the server it belongs to (src/credentials.mjs): http.mjs would send nothing anywhere else
+  if (!cfg.api_key && !enforcerKey({ to: cfg.base_url }) && !boundCredentials(cfg.base_url)?.enforcer?.oauth?.access_token) return null;
   return cfg;
 }
 

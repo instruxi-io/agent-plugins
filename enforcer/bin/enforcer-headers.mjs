@@ -18,14 +18,22 @@
 // OAuth discovery challenge, so a client that can sign in on its own still
 // can; nothing here makes that path worse.
 import { basename } from 'node:path';
-import { authHeaders } from '../src/credentials.mjs';
-import { TELEMETRY_REFRESH_SKEW_MS } from '../lib/governor/adapters/claude-code/telemetry.mjs';
+import { authHeaders, exporterServer } from '../src/credentials.mjs';
+import { TELEMETRY_REFRESH_SKEW_MS, status } from '../lib/governor/adapters/claude-code/telemetry.mjs';
 
 const forTelemetry = basename(process.argv[1] || '') === 'otel-headers.mjs';
+// Where the headers go. Claude Code names the MCP server it asks for, and runs the OTel helper with the exporter's
+// endpoint in the environment (or leaves it in the settings it was read from). A credential is printed only when it
+// belongs to that server, so the key of a local app never reaches the hosted MCP server or the hosted exporter. Run by
+// anything else (GRAPH_AUTH_HELPER, graphwatch) it answers for the server in use.
+const destination = () => (forTelemetry ? process.env.OTEL_EXPORTER_OTLP_ENDPOINT || status().endpoint : process.env.CLAUDE_CODE_MCP_SERVER_URL) || null;
 
 let headers = {};
 try {
-  headers = await authHeaders(forTelemetry ? { skewMs: TELEMETRY_REFRESH_SKEW_MS } : {});
+  headers = await authHeaders({
+    to: forTelemetry ? exporterServer(destination()) : destination(),
+    ...(forTelemetry ? { skewMs: TELEMETRY_REFRESH_SKEW_MS } : {}),
+  });
 } catch {
   headers = {};
 }

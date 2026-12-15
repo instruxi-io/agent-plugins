@@ -111,6 +111,23 @@ and, for each ready node, up to `--workers` at once:
   `waiting on verdict for <keys>` once per 10 minutes. It exits only when
   nothing is runnable, running or verifying. `--exit-when-idle` restores the
   old exit.
+- **Servers.** A dispatcher works on one server: the one `ENFORCER_BASE_URL` names, else the saved sign-in's, else
+  the hosted service. Its workers get that server's address and a credential that belongs to it: the agent key or
+  minted credential, else the saved sign-in when it is for this server, else the key in the environment. On any server
+  but the hosted one, and whenever the worker has a key, claude workers get their own MCP config (`--strict-mcp-config`)
+  because the plugin's `.mcp.json` names the hosted address. Claude, Codex and Gemini workers export telemetry to the
+  server in use or not at all (an exporter that is not Enforcer's is left alone). Gemini and Grok read their MCP server
+  from their own settings, so their nodes are refused unless those name the server in use.
+  - State is `<config home>/dispatch/<graph>` for the hosted service and `<graph>@<host>-<port>` for any other, so the
+    same graph id on two servers never shares a stop file, log or pid file. `enforcer dispatch status` without a graph
+    lists the dispatchers of every server; the other commands are about the server in use.
+  - The keychain account `<agent>` holds the key for the server this machine is set up for. For another one store the
+    key as `<agent>@<host:port>`, or set `ENFORCER_AGENT_KEY`, which is for the server in use.
+  - The printed answer commands set `GRAPH_BASE_URL` for a server that `graphwatch` would not pick by itself. If the
+    server has no decision route, the line says to answer in its app.
+  - A server that answers 404 `route_not_supported` is treated as one without that feature. With
+    `ENFORCER_WORKER_AGENT_ID` set, a server other than the hosted one that has no credential route gets workers on the
+    dispatcher's own key, said once; any other answer still stops the launch.
 - **Auth**: `GRAPH_AUTH_HELPER` (any command printing JSON headers; default the
   newest cached `enforcer-headers.mjs`) or `GRAPH_API_KEY`; base
   `GRAPH_BASE_URL`. Process exit code, by value:
@@ -311,9 +328,9 @@ ENFORCER_AGENT_KEY=... enforcer dispatch watch --agent dgx-worker --for mine --m
 - **One per graph, whoever started it.** A dispatcher a person started (or an earlier watcher) counts as running; `--max-graphs` (default 2) caps how many it runs at once.
 - **Backoff.** A start that fails (preflight, including its `skills` line, or routes) launches no worker, and it and a dispatcher that exits within 5 minutes of its start (auth, `BLOCKED`, a lease held on another host) put the graph on a backoff that doubles from 60 s to 30 min; one that lived longer clears it. A start that finds a dispatcher already running is looked at again after 60 s.
 - **Nodes left for a person.** A dispatcher that exits 6 (`nothing runnable or running; exiting 6: failed or denied nodes remain: <keys>`, the last line of its `dispatcher.log`) parks its graph: watch logs `not starting it again until the graph changes` and does not start it, however long ago it exited, even though the lobby still advertises those nodes. At that exit watch takes the graph's fingerprint, a hash of the graph's `epoch` and `updated_at`, its skill source commit, every node's `(id, status, updated_at)` except the `dispatcher-lease` node, and the resolved skills (slug, version, id, source commit) of up to 20 of the nodes it left. While the lobby offers the graph, each pass takes the fingerprint again and starts the graph only when it differs: a node reset, edited or cancelled, a node added, a skill attached, a graph reset, or a skill source synced to a new commit (after pushing a fix to the skills repo, run `enforcer skills source sync <graph>`). A fingerprint that cannot be read leaves the graph parked and is logged. Parked graphs and their fingerprints are kept in `watch.json` (`parked`) and read back when the watcher starts, so a restart does not relaunch them. Before this, watch restarted such a graph at once when its dispatcher had lived 5 minutes: on 2026-11-10 a graph whose nodes had no delivery skill was relaunched four times (8 failed runs).
-- **Unparking by hand.** `enforcer dispatch unpark <graph-id>` leaves `<config home>/dispatch/<graph>/UNPARK`; the watcher's next pass releases the graph, removes the file and logs `unparked by hand`. Use it when the cause was fixed where the fingerprint cannot see it (a command installed on the host, a token's permissions).
+- **Unparking by hand.** `enforcer dispatch unpark <graph-id>` leaves `<state>/UNPARK`; the watcher's next pass releases the graph, removes the file and logs `unparked by hand`. Use it when the cause was fixed where the fingerprint cannot see it (a command installed on the host, a token's permissions).
 - **Stopping.** SIGTERM stops the watcher. Under systemd the stop signal reaches the dispatchers too (they share the unit's control group), and each drains as on its own SIGTERM: it stops its workers and fails their open runs as orphaned. Keep the default `KillMode=control-group` (`mixed` signals only the watcher and SIGKILLs the dispatchers at the timeout, so their runs are left to lapse) and a `TimeoutStopSec` above the dispatcher's kill grace.
-- **Status.** `enforcer dispatch status` (no graph) prints a `watch:` line from `<config home>/dispatch/watch.json`: pid, last lobby read and error, the graphs it is dispatching, the ones backing off and the ones parked waiting for a change. `--once` does one pass and exits; `--dry-run` says what it would start.
+- **Status.** `enforcer dispatch status` (no graph) prints a `watch:` line from `<config home>/dispatch/watch.json` (`watch@<host>-<port>.json` for another server than the hosted one): pid, last lobby read and error, the graphs it is dispatching, the ones backing off and the ones parked waiting for a change. `--once` does one pass and exits; `--dry-run` says what it would start.
 
 A systemd user unit, with the agent key in a 0600 environment file, is in [dispatch-watch.service.example](dispatch-watch.service.example). Run `loginctl enable-linger <user>` once so it survives logout.
 

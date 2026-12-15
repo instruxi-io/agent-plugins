@@ -20,6 +20,8 @@ import { isObj } from '../util.mjs';
 import { assertIdent } from '../ident.mjs';
 import { addSecret } from '../logs.mjs';
 import { codexGitRules } from '../codex-land.mjs';
+import { exportsElsewhere, sameServer } from '../server.mjs';
+import { status as exporterStatus } from '../../../lib/governor/adapters/codex/telemetry.mjs';
 import { knowsModel, readStream, routeToken, PLUGIN_DIR } from './common.mjs';
 
 /** The variable the provider's key is read from (`env_key`); 'none' when the route names no token_env. */
@@ -36,7 +38,15 @@ export const WORKER_INSTRUCTIONS = join(PLUGIN_DIR, 'agents', 'graph-worker.md')
 export const codexHomePath = (stateDir, key) => join(stateDir, `codex-${assertIdent(key, 'node key')}`);
 
 const tomlString = (s) => JSON.stringify(String(s)); // a JSON string is a valid TOML basic string
-const mcpUrlOf = (args, env = process.env) => args?.mcpUrl || env.ENFORCER_MCP_URL || DEFAULT_MCP_URL;
+/** The enforcer MCP server's address: ENFORCER_MCP_URL when it is on the dispatcher's own server (the worker's key goes with it), else that server's /mcp. */
+const mcpUrlOf = (args, env = process.env) => {
+  const named = env.ENFORCER_MCP_URL;
+  if (named && (!args?.mcpUrl || sameServer(named, args.mcpUrl))) return named;
+  return args?.mcpUrl || DEFAULT_MCP_URL;
+};
+
+/** `-c` overrides for a worker on the operator's CODEX_HOME whose [otel] sends to another Enforcer server: nothing is exported. */
+export const OTEL_OFF = ['exporter', 'metrics_exporter', 'trace_exporter'].flatMap((k) => ['-c', `otel.${k}="none"`]);
 
 /** The provider's base URL: the route's root (validation strips any path) plus /v1, where vLLM serves the OpenAI API. */
 export const providerBaseUrl = (url) => `${String(url).replace(/\/+$/, '')}/v1`;
@@ -355,7 +365,7 @@ export default {
   caps,
   apis: ['openai'],
 
-  command(prompt, model, args, key, { codexHome = null, endpoint = false } = {}) {
+  command(prompt, model, args, key, { codexHome = null, telemetryOff = false, endpoint = false } = {}) {
     const cmd = [
       args.codex || process.env.CODEX_BIN || 'codex',
       'exec',
@@ -377,6 +387,7 @@ export default {
         '-c',
         `mcp_servers.enforcer={url=${JSON.stringify(mcpUrlOf(args))}, default_tools_approval_mode="approve", env_http_headers={${JSON.stringify(MCP_KEY_HEADER)}=${JSON.stringify(MCP_KEY_ENV)}}}`,
       );
+    if (telemetryOff) cmd.push(...OTEL_OFF);
     // an endpoint's model is trusted to the probe, not to the prefix list (ROUTES.md section 4)
     if ((endpoint && codexHome) || knowsModel(caps, model)) cmd.push('--model', model);
     return [...cmd, prompt];
@@ -394,8 +405,10 @@ export default {
     return out;
   },
 
-  plan({ state, key, route }) {
-    return { codexHome: route?.endpoint ? codexHomePath(state, key) : null };
+  plan({ state, key, args, route }) {
+    if (route?.endpoint) return { codexHome: codexHomePath(state, key) };
+    const to = exporterStatus().logs; // where the operator's own config.toml sends, null when it exports nothing of ours
+    return { codexHome: null, ...(args?.mcpUrl && to && exportsElsewhere(args.mcpUrl, to) ? { telemetryOff: true } : {}) };
   },
 
   prepareWhat: 'write its Codex config',

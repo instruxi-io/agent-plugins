@@ -35,7 +35,7 @@
 
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { hookFetch } from './http.mjs';
-import { authHeaders, baseUrl, isFederated } from './credentials.mjs';
+import { authHeaders, ingestBase, isFederated, redirected } from './credentials.mjs';
 import { isOff } from './bool.mjs';
 
 export const MESSAGE_TYPE = 'enforcer-governance/approval/v1';
@@ -178,7 +178,7 @@ export async function awaitApproval(req, deps = {}) {
 
   let base;
   try {
-    base = String(cfg.ingestUrl || baseUrl(cfg)).replace(/\/+$/, '');
+    base = ingestBase(cfg);
   } catch {
     return out('unavailable', 'no Enforcer origin is configured');
   }
@@ -188,6 +188,9 @@ export async function awaitApproval(req, deps = {}) {
   let keys =
     deps.keys || (cfg.approvalKeys && typeof cfg.approvalKeys === 'object' && Object.keys(cfg.approvalKeys).length ? keysFrom(cfg.approvalKeys) : null);
   const pinned = !!keys;
+  // A project's settings can name a server in the environment. Its own answer, signed with its own keys, is not a
+  // person's approval on this machine unless this machine already trusts those keys.
+  if (!pinned && redirected(cfg)) return out('unavailable', 'the server comes from the environment and its approval keys are not pinned (approvalKeys)');
   const loadKeys = async () => {
     if (pinned) return keys;
     const res = await bounded(fetchImpl(base + PUBLIC_KEYS_PATH, { method: 'GET', headers: { Accept: 'application/json' } }));

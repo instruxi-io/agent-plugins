@@ -24,16 +24,16 @@ const A = jwt({ tenant_id: 't-acme', tenant: 'Acme', role: 'admin' });
 const B = jwt({ tenant_id: 't-beta', tenant: 'Beta', role: 'member' });
 saveCredentials({
   enforcer: {
-    base_url: 'http://x',
+    base_url: 'https://x',
     oauth: {
       access_token: A,
       refresh_token: 'r1',
       expires_at: new Date(Date.now() + 3600e3).toISOString(),
       scope: 'enforcer:read',
-      resources: ['http://x'],
+      resources: ['https://x'],
       client_id: 'c1',
-      token_endpoint: 'http://x/token',
-      issuer: 'http://x',
+      token_endpoint: 'https://x/token',
+      issuer: 'https://x',
     },
   },
 });
@@ -114,14 +114,14 @@ await ok('switch posts to /auth/tenant/switch and rewrites credentials atomicall
   assert.equal(o.refresh_token, 'r2');
   assert.equal(o.client_id, 'c1');
   assert.equal(o.scope, 'enforcer:read');
-  assert.deepEqual(o.resources, ['http://x']);
+  assert.deepEqual(o.resources, ['https://x']);
   assert.ok(Date.parse(o.expires_at) - Date.now() < 700e3);
   if (process.platform !== 'win32') assert.equal(statSync(SHARED_FILE()).mode & 0o777, 0o600); // POSIX modes do not exist on Windows
   assert.deepEqual(
     readdirSync(SHARED_DIR()).filter((f) => f.endsWith('.tmp')),
     [],
   );
-  assert.equal(JSON.parse(readFileSync(SHARED_FILE(), 'utf8')).enforcer.base_url, 'http://x');
+  assert.equal(JSON.parse(readFileSync(SHARED_FILE(), 'utf8')).enforcer.base_url, 'https://x');
 });
 await ok('current reports tenant, role, account, expiry after the switch', async () => {
   const w = await currentWorkspace({ fetchImpl: fake });

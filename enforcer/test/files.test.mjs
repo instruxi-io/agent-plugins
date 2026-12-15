@@ -85,6 +85,7 @@ const srv = createServer(async (req, res) => {
 });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${srv.address().port}`;
+process.env.ENFORCER_BASE_URL = base; // the server the key below belongs to
 const src = join(home, 'report.pdf');
 writeFileSync(src, Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x10]));
 

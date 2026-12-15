@@ -49,6 +49,8 @@ import { checkDestructiveMerge } from './git-guard.mjs';
 import { landForCodex } from './codex-land.mjs';
 import HEADLESS_PROFILE from '../../lib/governor/profiles/headless-worker.mjs';
 import { loadRepoBases } from './prune.mjs';
+import { answerInApp, dispatchDir, graphElsewhere, graphwatch, isHosted, noSuchRoute, operatorKey, takesDecisions } from './server.mjs';
+import { DEFAULT_BASE_URL } from '../config.mjs';
 import { clip, parseTs } from './util.mjs';
 import { ATTEND_POLL_SECONDS, ATTEND_NOTE_SECONDS, needsYou, newItems, attentionLine, loadSeen, saveSeen, notify } from './attention.mjs';
 import { writeLog, redactFile, redactLogsDir, pruneLogs, addSecret, DEFAULT_LOG_DAYS, DEFAULT_LOG_MAX_BYTES } from './logs.mjs';
@@ -185,8 +187,8 @@ export function defaultArgs(o = {}) {
 export async function dispatchClients(env, headers) {
   const { resolveConfig } = await import('../config.mjs');
   const cfg = resolveConfig({ env });
-  const o = { headers: () => headers(env) };
-  return { api: new API(cfg.graphUrl, o), credApi: new API(cfg.enforcerUrl, o) };
+  const on = (to) => new API(to, { headers: () => headers(env, { to }) });
+  return { api: on(cfg.graphUrl), credApi: on(cfg.enforcerUrl) };
 }
 
 /**
@@ -534,6 +536,13 @@ export class Dispatcher {
       return 'refused';
     }
     const { harness } = r;
+    const unreachable = a.baseUrl ? adapterFor(harness).serverProblem?.(a.baseUrl) : null;
+    if (unreachable) {
+      if (this.lastSkip.get(n.key) !== unreachable) this.say(`REFUSE ${n.key}: ${unreachable}`);
+      this.lastSkip.set(n.key, unreachable);
+      this.refused.add(n.key);
+      return 'refused';
+    }
     // a retry after a failure moves up a rung (escalate): unless a person pinned data.model, or the route has an endpoint
     const priorFails = (this.failures.get(n.key) || []).length;
     const model = r.source.model === 'node' || r.endpoint ? r.model : escalate(r.model, priorFails, a.model);
@@ -642,14 +651,21 @@ export class Dispatcher {
           ? await mintWorkerCredential(this.credApi, process.env, `worker-${n.key}`.slice(0, 60), { warn: (m) => this.say(`${n.key}: ${m}`) })
           : null;
     } catch (e) {
-      // Fail closed: never fall through to the full-power agent key. The node stays on the frontier and the next pass tries again.
-      this.say(`worker token mint failed: ${e.status ?? e.code ?? e.message} (${n.key} not launched; retrying next pass)`);
-      this.attempts.set(n.key, attempt - 1);
-      return;
+      if (noSuchRoute(e, a.baseUrl || DEFAULT_BASE_URL)) {
+        // Not a refusal: this server has no agents to mint for, so the worker runs on the key the dispatcher was given.
+        const m = `this server issues no worker credentials (ENFORCER_WORKER_AGENT_ID is for one that does); workers run on the dispatcher's own key`;
+        if (!this.saidOnce.has(m)) this.say(m);
+        this.saidOnce.add(m);
+      } else {
+        // Fail closed: never fall through to the full-power agent key. The node stays on the frontier and the next pass tries again.
+        this.say(`worker token mint failed: ${e.status ?? e.code ?? e.message} (${n.key} not launched; retrying next pass)`);
+        this.attempts.set(n.key, attempt - 1);
+        return;
+      }
     }
     if (minted) token = minted.secret;
     if (token) addSecret(token);
-    else if (this.args.agentKey) token = this.args.agentKey;
+    else token = this.args.agentKey || this.args.operatorKey || null;
     // With a credential of its own the worker gets an empty ENFORCER_HOME, so the operator's shared sign-in is not on disk for it.
     let enforcerHome = null;
     // ...and its governor receipts a lane of their own, so they ship under its credential only (see governorLane).
@@ -659,7 +675,7 @@ export class Dispatcher {
       mkdirSync(enforcerHome, { recursive: true, mode: 0o700 });
       chmodSync(enforcerHome, 0o700);
       try {
-        governorHome = governorLane(minted ? { agent: minted.agent } : { agentKey: token }, process.env);
+        governorHome = governorLane(minted ? { agent: minted.agent } : { agentKey: token }, process.env, a.baseUrl);
       } catch (e) {
         this.say(`refuse ${n.key}: could not prepare its governor record: ${e.message}`);
         rmSync(enforcerHome, { recursive: true, force: true });
@@ -697,6 +713,7 @@ export class Dispatcher {
       context: this.args.context,
       enforcerHome,
       governorHome,
+      baseUrl: a.baseUrl || null,
       route: r,
       routeEnv: a.routesEnv || process.env,
       harness,
@@ -707,7 +724,7 @@ export class Dispatcher {
       logPath,
       env,
       cleanup: prepared.cleanup,
-      secrets: [a.agentKey, token, routeToken(r, a.routesEnv || process.env)].filter(Boolean),
+      secrets: [a.agentKey, a.operatorKey, token, routeToken(r, a.routesEnv || process.env)].filter(Boolean),
     });
     proc.done.then(() => this.wakeUp());
     proc.done.then(async () => {
@@ -1442,6 +1459,7 @@ export class Dispatcher {
           dispatcher: process.pid,
           dispatcherStart: procStartTime(process.pid),
           host: hostname(),
+          ...(this.args.baseUrl ? { server: this.args.baseUrl } : {}),
           workers,
           meta,
           ...(Object.keys(endpoints).length ? { endpoints } : {}),
@@ -1639,11 +1657,20 @@ export class Dispatcher {
         return items.length;
       }
     }
+    const how = fresh.length ? await this.answering() : {};
     for (const i of fresh) {
-      this.say(attentionLine(i, this.g));
+      this.say(attentionLine(i, this.g, how));
       notify(`Enforcer: ${i.kind} needs you`, `${i.ref}: ${i.why}`);
     }
     return items.length;
+  }
+
+  /** How a person answers an item on the server in use: graphwatch pointed at it, or the app when the server takes no decisions over its API. */
+  async answering() {
+    const base = this.args.baseUrl;
+    if (!base) return {};
+    if (!isHosted(base)) this.decides ??= await takesDecisions((m, p) => this.api.call(m, p), this.g);
+    return this.decides === false ? { instead: answerInApp(base) } : { gw: graphwatch(base) };
   }
 
   async loop() {
@@ -1875,8 +1902,7 @@ export function parseDispatchArgs(argv, env = process.env) {
   const workers = num(v.workers, 3);
   if (!(workers >= 1)) throw new Error('--workers must be >= 1');
   if (v.for !== undefined && !FOR_VALUES.includes(v.for)) throw new Error(`--for must be one of ${FOR_VALUES.join(', ')}`);
-  const cfg = env.ENFORCER_CONFIG_HOME || join(homedir(), '.config', 'enforcer');
-  const stateDir = v['state-dir'] || join(cfg, 'dispatch', graph);
+  const stateDir = v['state-dir'] || dispatchDir(graph, env);
   const triageGrace = num(v['triage-grace'], 10);
   if (!(triageGrace >= 0)) throw new Error('--triage-grace must be a number of minutes >= 0');
   const d = defaultArgs();
@@ -1946,16 +1972,26 @@ export async function main(argv, env = process.env) {
     return 2;
   }
   const { resolveConfig } = await import('../config.mjs');
+  // one server for the dispatcher and everything it starts (server.mjs)
+  const server = resolveConfig({ env });
+  args.baseUrl = server.baseUrl;
+  args.mcpUrl = server.mcpUrl;
+  if (graphElsewhere(env))
+    process.stderr.write(
+      `graph-dispatch: GRAPH_BASE_URL names ${server.graphUrl}, but workers claim and report on ${server.baseUrl}: set the base URL instead\n`,
+    );
   if (args.agent) {
-    const { readAgentKey } = await import('./agent.mjs');
+    const { readAgentKey, agentKeyHint } = await import('./agent.mjs');
     args.agentKey = readAgentKey(args.agent, env);
     if (!args.agentKey) {
-      process.stderr.write(`graph-dispatch: agent "${args.agent}" has no key: set ENFORCER_AGENT_KEY or store one in the OS keychain\n`);
+      process.stderr.write(`graph-dispatch: agent "${args.agent}" has no key: ${agentKeyHint(args.agent, env)}\n`);
       return 2;
     }
-    env = { ...env, GRAPH_API_KEY: args.agentKey };
+    env = { ...env, GRAPH_API_KEY: args.agentKey, ENFORCER_API_KEY: args.agentKey };
     addSecret(args.agentKey);
-    args.mcpUrl = resolveConfig({ env }).mcpUrl;
+  } else {
+    args.operatorKey = operatorKey(env);
+    if (args.operatorKey) addSecret(args.operatorKey);
   }
   const { headers } = await import('../preflight.mjs');
   const { api, credApi } = await dispatchClients(env, headers);

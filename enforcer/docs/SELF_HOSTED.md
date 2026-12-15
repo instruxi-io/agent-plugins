@@ -16,10 +16,12 @@
    claude mcp add --transport http enforcer "$ENFORCER_BASE_URL/mcp"
    ```
 
-   The auth helper (`bin/enforcer-headers.mjs`) reads the same credentials file, so the token follows.
+   The auth helper (`bin/enforcer-headers.mjs`) reads the same credentials file, so the token follows. It prints a credential only for the server that credential was saved for.
 
 4. Check: `enforcer doctor` prints `<your base>/mcp answered HTTP ...` and `ok  environment variables valid`. `enforcer login status` prints `Signed in to <your base>`.
 
-5. Dispatch: `enforcer dispatch <graph>` uses the derived graph URL.
+5. Dispatch: `enforcer dispatch <graph>` uses the derived graph URL, and every worker gets an MCP connection to the same server. See "Servers" in `docs/graph/DISPATCHER.md`.
+
+To use such a server for one shell only, next to a sign-in to another one, set `ENFORCER_BASE_URL` and `ENFORCER_API_KEY` there and sign in to nothing: `docs/CONFIG.md`, "A local app and back".
 
 `test/config.test.mjs` proves this: with `ENFORCER_BASE_URL` set to a stub, login status, doctor, a hook heartbeat and a dispatcher dry-run all reach the stub and none resolves `api.instruxi.dev`.

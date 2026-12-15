@@ -489,7 +489,7 @@ await t('enforcer ingest-key: two processes at once mint one key; stdout is only
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${/** @type {any} */ (server.address()).port}`;
-  signIn({ api_key: USER_KEY });
+  signIn({ api_key: USER_KEY, base_url: base });
   const env = { ...process.env, ENFORCER_BASE_URL: base };
   const runCli = (args) =>
     new Promise((resolve) => {
