@@ -138,9 +138,16 @@ await t('denying installed governor is reported with the plugin version', async 
   assert.match(r.line, /installed enforcer 0\.0\.7 denies the lander; update the plugin|installed enforcer 0\.0\.7 denies the lander/);
 });
 
-await t('bad credential says to sign in', async () => {
+await t('bad credential on a server other than the hosted one names that server and its key, not a browser sign-in', async () => {
   const res = await preflight({ graph: 'g1', repoRoot, env: env({ GRAPH_API_KEY: 'bad' }), pluginRoot: ROOT });
-  assert.match(line(res, 'credential').line, /sign in: \/enforcer:login/);
+  const l = line(res, 'credential').line;
+  assert.match(l, /^http:\/\/127\.0\.0\.1:\d+ did not accept the key \(HTTP 401\): set ENFORCER_API_KEY to a key of that server$/);
+  assert.doesNotMatch(l, /enforcer:login/);
+});
+
+await t('no credential for a server other than the hosted one names its key', async () => {
+  const res = await preflight({ graph: 'g1', repoRoot, env: env({ GRAPH_API_KEY: '', ENFORCER_API_KEY: '' }), pluginRoot: ROOT });
+  assert.match(line(res, 'credential').line, /^no key for http:\/\/127\.0\.0\.1:\d+: set ENFORCER_API_KEY to a key of that server$/);
 });
 
 await t('empty frontier fails', async () => {

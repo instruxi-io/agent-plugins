@@ -21,6 +21,7 @@ import { spawn } from 'node:child_process';
 import { readCredentials, saveCredentials, boundCredentials, enforcerKey, SHARED_FILE, authHeaders, withCredentialLock } from '../src/credentials.mjs';
 import { loadConfig } from '../src/store.mjs';
 import { resolveConfig, flagValue } from '../../../src/config.mjs';
+import { capitalized, noCredentialFor, notServed } from '../../../src/other-server.mjs';
 
 const API = '/api/v1/enforcer';
 const b64url = (buf) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -194,7 +195,7 @@ async function whoAmI(base) {
   const headers = await authHeaders({ to: base });
   if (!headers['X-API-Key'] && !headers.Authorization) return null;
   const r = await defaultFetch(`${base}${API}/auth/me`, { headers, signal: AbortSignal.timeout(10_000) });
-  if (!r.ok) return { error: `HTTP ${r.status}` };
+  if (!r.ok) return { error: `HTTP ${r.status}`, status: r.status };
   return (await r.json())?.data || null;
 }
 
@@ -221,11 +222,16 @@ async function main(argv) {
 
   if (cmd === 'status') {
     if (!enforcerKey({ to: base }) && !boundCredentials(base)) {
-      out('Not signed in to Enforcer. Run /enforcer-governor:login.');
+      out(capitalized(noCredentialFor(base, 'Not signed in to Enforcer. Run /enforcer-governor:login.')));
       return;
     }
     const how = process.env.ENFORCER_API_KEY ? 'the ENFORCER_API_KEY environment variable' : enforcerKey({ to: base }) ? 'an API key' : 'a browser sign-in';
     const me = await whoAmI(base).catch(() => ({ error: 'unreachable' }));
+    // a local or other server may have no accounts to name; that says nothing about the key
+    if (notServed(me?.status, base)) {
+      out(`Using ${how} for ${base}. This server does not say who it belongs to (no /auth/me), so the key was not checked.`);
+      return;
+    }
     if (!me || me.error) {
       out(`Signed in with ${how}, but Enforcer did not accept it (${me?.error || 'no credential'}). Run /enforcer-governor:login again.`);
       return;

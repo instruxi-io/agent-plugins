@@ -97,7 +97,8 @@ await ok('arguments: flags and the file', () => {
 });
 
 await ok('not signed in: says so, calls nothing that needs a credential', async () => {
-  await assert.rejects(provider({ base }), /not signed in to Enforcer/);
+  // the stub is a server other than the hosted one, where the way in is its key, not a browser sign-in (src/other-server.mjs)
+  await assert.rejects(provider({ base }), /no key for http:\/\/127\.0\.0\.1:\d+: set ENFORCER_API_KEY/);
 });
 
 process.env.ENFORCER_API_KEY = 'env3_' + 'k'.repeat(43);

@@ -49,7 +49,7 @@ import { checkDestructiveMerge } from './git-guard.mjs';
 import { landForCodex } from './codex-land.mjs';
 import HEADLESS_PROFILE from '../../lib/governor/profiles/headless-worker.mjs';
 import { loadRepoBases } from './prune.mjs';
-import { answerInApp, dispatchDir, graphElsewhere, graphwatch, isHosted, noSuchRoute, operatorKey, takesDecisions } from './server.mjs';
+import { answerInApp, dispatchDir, graphElsewhere, graphwatch, isHosted, mcpDownFix, noSuchRoute, operatorKey, takesDecisions } from './server.mjs';
 import { DEFAULT_BASE_URL } from '../config.mjs';
 import { clip, parseTs } from './util.mjs';
 import { ATTEND_POLL_SECONDS, ATTEND_NOTE_SECONDS, needsYou, newItems, attentionLine, loadSeen, saveSeen, notify } from './attention.mjs';
@@ -1365,7 +1365,7 @@ export class Dispatcher {
         if (this.mcpDown >= 3 && !this.blocked) {
           this.blocked = true;
           this.say(
-            'BLOCKED: the enforcer MCP server was not connected for 3 workers in a row; run /enforcer:login, then restart. Launching no more workers (drain).',
+            `BLOCKED: the enforcer MCP server was not connected for 3 workers in a row; ${mcpDownFix(this.args.baseUrl)}, then restart. Launching no more workers (drain).`,
           );
         }
         outcome = null;

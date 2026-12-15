@@ -8,6 +8,7 @@ import { readdirSync } from 'node:fs';
 import { stateBase } from './state.mjs';
 import { readCredentials, boundCredentials, enforcerKey, homeUrl } from './credentials.mjs';
 import { resolveConfig, validateEnv } from './config.mjs';
+import { noCredentialFor } from './other-server.mjs';
 import { codexHookTrustCheck } from './codex-hook-trust.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -157,7 +158,7 @@ export async function runChecks({ fetchImpl = defaultFetch, network = true, plat
         ? 'browser sign-in'
         : cred?.enforcer && !usable
           ? `none for this server; the saved sign-in is for ${homeUrl()}`
-          : 'none; run /enforcer:login',
+          : `none; ${noCredentialFor(resolveConfig({ saved: cred }).baseUrl, 'run /enforcer:login')}`,
   });
   if (network) {
     const base = resolveConfig({ saved: cred }).baseUrl;

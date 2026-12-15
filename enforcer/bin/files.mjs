@@ -23,6 +23,7 @@ import { commandArgs } from '../src/args.mjs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { authHeaders, baseUrl } from '../src/credentials.mjs';
+import { noCredentialFor, notServed } from '../src/other-server.mjs';
 
 const API = '/api/v1/files/storage';
 // api.instruxi.dev sits behind Cloudflare, which refuses clients that do not
@@ -59,7 +60,7 @@ async function call(fetchImpl, base, path, { method = 'GET', query, body, header
   const url = new URL(base + API + path);
   for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
   const auth = await authHeaders({ fetchImpl, to: base });
-  if (!Object.keys(auth).length) throw new Error('not signed in to Enforcer. Run /enforcer:login first.');
+  if (!Object.keys(auth).length) throw new Error(noCredentialFor(base, 'not signed in to Enforcer. Run /enforcer:login first.'));
   const res = await fetchImpl(url, { method, body, headers: { ...auth, 'User-Agent': USER_AGENT, ...headers } });
   const text = await res.text();
   let json;
@@ -73,13 +74,17 @@ async function call(fetchImpl, base, path, { method = 'GET', query, body, header
       json?.error === 'insufficient_scope'
         ? `your sign-in does not allow this (${json.message}). Sign in again with /enforcer:login after an admin widens the grant.`
         : json?.message || json?.error || text.slice(0, 200) || `HTTP ${res.status}`;
-    throw new Error(`${method} ${path} → ${res.status}: ${why}`);
+    throw Object.assign(new Error(`${method} ${path} → ${res.status}: ${why}`), { status: res.status });
   }
   return json;
 }
 
 export async function provider({ fetchImpl = defaultFetch, base = baseUrl() } = {}) {
-  const r = await call(fetchImpl, base, '/provider');
+  const r = await call(fetchImpl, base, '/provider').catch((e) => {
+    // Another server than the hosted one may keep no files at all (a local app serves one person's graphs).
+    if (notServed(e.status, base)) throw new Error(`${base} has no file storage: it serves one person's graphs, not Enforcer files.`);
+    throw e;
+  });
   const p = r?.data || r;
   if (!p?.configured) throw new Error('this workspace has no storage provider configured; an admin sets one up first.');
   return { provider: p.provider, mode: p.upload_mode };

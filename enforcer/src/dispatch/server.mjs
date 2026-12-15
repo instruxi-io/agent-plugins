@@ -4,15 +4,15 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { BASE_URL_VAR, DEFAULT_BASE_URL, originOf, resolveConfig, serverSlug } from '../config.mjs';
+import { BASE_URL_VAR, DEFAULT_BASE_URL, resolveConfig, serverSlug } from '../config.mjs';
 import { boundCredentials, exporterServer, graphEnvKey, readCredentials } from '../credentials.mjs';
+import { isHosted, sameServer } from '../other-server.mjs';
 import { errorCode } from './api.mjs';
 
 /** The path every Enforcer telemetry export ends with (governance OTLP). */
 const OTLP_PATH = '/api/v1/governance/otlp';
 
-export const sameServer = (a, b) => originOf(a) !== null && originOf(a) === originOf(b);
-export const isHosted = (base) => sameServer(base, DEFAULT_BASE_URL);
+export { isHosted, sameServer };
 
 /**
  * The key workers run on when the dispatcher was given neither --agent nor a worker agent and this machine has no
@@ -95,6 +95,12 @@ export async function takesDecisions(call, graph, nodeId = 'x') {
   }
   return true;
 }
+
+/** What to do when workers keep finding their MCP server not connected: sign in on the hosted service, else the key of `base`. */
+export const mcpDownFix = (base) =>
+  base && !isHosted(base)
+    ? `check that ENFORCER_API_KEY is a key of ${base} (workers' MCP server is ${String(base).replace(/\/+$/, '')}/mcp)`
+    : 'run /enforcer:login';
 
 /** Where a person answers when the server has no route for graphwatch to call. */
 export const answerInApp = (base) => `answer it in the app that serves ${base}`;

@@ -35,6 +35,7 @@ import {
   withCredentialLock,
 } from '../src/credentials.mjs';
 import { BASE_URL_VAR, resolveConfig, flagValue } from '../src/config.mjs';
+import { capitalized, noCredentialFor } from '../src/other-server.mjs';
 import { onLogin as geminiOnLogin, statusLine as geminiStatusLine } from '../src/gemini-telemetry.mjs';
 
 const API = '/api/v1/enforcer';
@@ -624,7 +625,7 @@ async function main(rawArgv) {
       out(
         elsewhere
           ? `Not signed in to ${base}: the saved sign-in is for ${elsewhere} and is only used there. Set ENFORCER_API_KEY to a key of ${base}, or unset ${BASE_URL_VAR}.`
-          : 'Not signed in to Enforcer. Run /enforcer:login.',
+          : capitalized(noCredentialFor(base, 'Not signed in to Enforcer. Run /enforcer:login.')),
       );
       return;
     }
