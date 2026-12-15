@@ -156,6 +156,33 @@ test('summarize reads the run id and report from a stream', () => {
   assert.equal(s.reported, false);
   assert.deepEqual([s.turns, s.result, s.denials], [2, 'success', 0]);
 });
+test('summarize takes the run of this claim, not an earlier run the card quotes', () => {
+  // Graph Watch Lite sorts the card's keys: `observations` (evidence from earlier runs, each with its run_id) comes before
+  // `run`. Seen 2026-12-15: a relaunched node's done line, usage and stop were attributed to the previous session's run.
+  const OLD = '01a27a42-eb30-7000-b6f8-3c1fbbdae0c5';
+  const NEW = '01a27a44-b2aa-7000-92b3-bed10109a8d9';
+  const card = JSON.stringify({
+    acceptance: ['a'],
+    node: { id: 'n1', key: 'gather' },
+    observations: [{ kind: 'command', output: 'ls', run_id: OLD }],
+    run: { attempt: 3, epoch: 1, run_id: NEW },
+    state: 'claimed',
+  });
+  const lines = [
+    { type: 'system', subtype: 'init' },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'mcp__gwlite__graph_next_work' }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: card }] }] } },
+    { type: 'result', subtype: 'success', permission_denials: [] },
+  ];
+  const f = join(tmp(), 'stale.jsonl');
+  writeFileSync(f, lines.map((x) => JSON.stringify(x)).join('\n') + '\n');
+  assert.equal(summarize(f).run_id, NEW);
+  // a card that is not JSON (cut short): still the run object's own id
+  const cut = card.slice(0, card.indexOf(NEW) + NEW.length + 2);
+  lines[2] = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: cut }] }] } };
+  writeFileSync(f, lines.map((x) => JSON.stringify(x)).join('\n') + '\n');
+  assert.equal(summarize(f).run_id, NEW);
+});
 test('judge lines list a rejected verdict lowest first', () => {
   const v = {
     state: 'rejected',
