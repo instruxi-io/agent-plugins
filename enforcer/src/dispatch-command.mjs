@@ -1,4 +1,4 @@
-// `enforcer dispatch <graph>|status|stop|--help`: the plain front door to the Node dispatcher (src/dispatch/run.mjs).
+// `enforcer dispatch [<graph>]|list|status|stop|--help`: the plain front door to the Node dispatcher (src/dispatch/run.mjs).
 // Outcome words: done, needs you, landing blocked, blocked on CI, over budget. Never "failed" for merged work.
 import { spawn } from 'node:child_process';
 import { existsSync, chmodSync, mkdirSync, openSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -16,6 +16,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // no model: without --model each node runs on its tier's model (TIER_MODEL) or its route's, never a forced sonnet
 export const DEFAULTS = { workers: 3, warm: 'off', handoff: 'on' };
 export const HELP = `usage: enforcer dispatch <graph> [--workers N] [--model M] [--repo-root dir] [--worker-rules on|off] [--context on|off] [--allow-lint-warnings]   preflight, then start the dispatcher in the background
+       enforcer dispatch list [--json]                                                 the graphs on this server: name, id, lifecycle/state, steps left (running and ready first)
+       enforcer dispatch                                                               on a terminal: pick a graph from that list (up/down, Enter; q or Esc cancels), then start it
        enforcer dispatch status [<graph>]                                              what it is doing and what it needs from you
        enforcer dispatch prune [--yes] [--repo-root dir]                               list (or with --yes remove) worktrees whose PR merged and no live worker holds
        enforcer dispatch stop <graph>                                                  finish running workers, start no new ones, then exit
@@ -406,17 +408,66 @@ export async function stop(graph, env = process.env, waitMs = 600000) {
   return 0;
 }
 
-export async function main(argv, env = process.env) {
-  const [sub, ...rest] = argv;
-  if (sub === undefined) {
-    process.stdout.write(HELP);
+/** The graphs on the server in use, sorted (src/dispatch/pick.mjs). */
+export async function graphList(env = process.env, { api = null } = {}) {
+  const { listGraphs } = await import('./dispatch/pick.mjs');
+  if (!api) {
+    const { API } = await import('./dispatch/api.mjs');
+    api = new API(resolveConfig({ env }).graphUrl, { headers: () => headers(env), retries: 0 });
+  }
+  return listGraphs(api);
+}
+
+/** `enforcer dispatch list [--json]`: one line per graph (name, id, lifecycle/state, steps left), or the rows as JSON. */
+export async function list(argv, env = process.env, { api = null, out = (s) => process.stdout.write(s) } = {}) {
+  const rows = await graphList(env, { api });
+  if (argv.includes('--json')) {
+    out(`${JSON.stringify(rows, null, 2)}\n`);
+    return 0;
+  }
+  const { formatRows } = await import('./dispatch/pick.mjs');
+  if (!rows.length) out(`no graphs on ${resolveConfig({ env }).baseUrl}\n`);
+  for (const l of formatRows(rows)) out(`${l}\n`);
+  return 0;
+}
+
+/** True when a person is at a terminal: both stdin and stdout are TTYs. */
+export const interactive = (io = process) => Boolean(io.stdin?.isTTY && io.stdout?.isTTY);
+
+/**
+ * `enforcer dispatch [flags]` with no graph on a terminal: pick one from the list, then start it with the same flags.
+ * Off a terminal (or with nothing to pick) the usage, exit 2, as before.
+ */
+export async function pickAndStart(argv, env = process.env, { io = process, api = null, startFn = start } = {}) {
+  if (!interactive(io)) {
+    io.stdout.write(HELP);
     return 2;
   }
+  const rows = await graphList(env, { api });
+  if (!rows.length) {
+    io.stdout.write(`no graphs on ${resolveConfig({ env }).baseUrl}\n`);
+    return 2;
+  }
+  const { pick } = await import('./dispatch/pick.mjs');
+  const chosen = await pick(rows, { input: io.stdin, output: io.stdout });
+  if (!chosen) {
+    io.stdout.write('cancelled; nothing started\n');
+    return 1;
+  }
+  io.stdout.write(`dispatching ${chosen.name} (${chosen.id})\n`);
+  return startFn([chosen.id, ...argv], env);
+}
+
+export async function main(argv, env = process.env) {
+  const [sub, ...rest] = argv;
   if (sub === '--help' || sub === '-h') {
     process.stdout.write(HELP);
     return 0;
   }
   try {
+    if (sub === 'list' || sub === '--list') return await list(rest, env);
+    // no graph named (nothing, or only flags such as --attend): a picker on a terminal, else the usage
+    if (sub === undefined || graphArg(argv) === undefined) return await pickAndStart(argv, env);
     if (sub === 'status') {
       const graph = rest[0];
       if (!graph) {
