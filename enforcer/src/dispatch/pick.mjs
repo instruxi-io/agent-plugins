@@ -1,5 +1,5 @@
 // `enforcer dispatch list` and the picker `enforcer dispatch` shows on a terminal when no graph is named: the graphs on
-// the server in use (ENFORCER_BASE_URL, else the saved sign-in's), with what each has left, running and ready first and
+// the server in use (config.mjs: the base-URL variable, else the saved sign-in's), with what each has left, running and ready first and
 // finished last. Works against the hosted service (one list read with progress and work counts) and against a server
 // that refuses those includes, such as Graph Watch Lite (the plain list, then each graph's nodes).
 import { emitKeypressEvents } from 'node:readline';
