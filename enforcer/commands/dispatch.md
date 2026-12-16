@@ -1,9 +1,11 @@
 ---
 description: Dispatch a plan - start, check on, or stop the background workers for an Enforcer graph
-argument-hint: "<graph-id> | status [<graph-id>] | stop <graph-id>"
+argument-hint: "[<graph-id>] | status [<graph-id>] | stop <graph-id>"
 allowed-tools: Bash(node:*)
 ---
 Run one command with Bash and print its output verbatim. To start: `node "${CLAUDE_PLUGIN_ROOT}/bin/enforcer" dispatch <graph-id> --attend`, in the background with defaults (3 workers, each tier's model, handoff notes on, warm sessions off). Otherwise (`status` says what is running and what needs you; `stop` drains and exits): `node "${CLAUDE_PLUGIN_ROOT}/bin/enforcer" dispatch $ARGUMENTS`.
 Start with `--attend` unless the person asks otherwise, because it raises one desktop notification per new item that needs a person and keeps the dispatcher alive while such items are open.
+
+No graph given (`$ARGUMENTS` empty or only flags): never run `dispatch` bare (it only prints usage); let the person pick. (1) List the graphs on the server in use (the base-URL variable, else the saved sign-in's): `node "${CLAUDE_PLUGIN_ROOT}/bin/enforcer" dispatch list` (name, id, lifecycle/state, steps left; running and ready first, finished last); none listed: say so and stop. (2) Ask with `AskUserQuestion` (ToolSearch `select:AskUserQuestion` if deferred): one question, at most 4 options, the 4 most useful graphs from the top (a finished one only when nothing else), labelled by name with id, state and steps left in the description; say "Other" takes any graph's name or id, and a finished graph needs a reset to a new epoch first. No question tool: print the list and ask in plain text. (3) Resolve the answer to one id from the list (ask again on no match or several). Finished: do not start it; say it needs a reset to a new epoch (`graph_reset` only previews until they confirm). Else start it: `node "${CLAUDE_PLUGIN_ROOT}/bin/enforcer" dispatch <graph-id> --attend` plus any flags from `$ARGUMENTS`.
 
 Then, if the output shows `needs you:` above 0 (a ready gate, an open review item, a node failed on a human decision), do not stop at the printout: ask the person about each item now, with `AskUserQuestion` (load it with ToolSearch `select:AskUserQuestion` if it is deferred), and record each answer. If no question tool is available, give them the exact `! graphwatch decide ...` / `! graphwatch resolve ...` command for each item, filled in, as the `enforcer:graph` skill's "When a person must answer" section says.

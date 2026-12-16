@@ -96,6 +96,14 @@ export class API {
     }
   }
 
+  // The graphs the caller can see (first 200). `counts` asks the hosted list for progress and work counts on every row;
+  // a server without those includes (Graph Watch Lite) answers 400, and the caller reads it again without.
+  async graphs(counts = true) {
+    // api-used: reads data
+    if (counts) return (await this.call('GET', `/graphs?limit=200&include=progress,work_counts`)).data || [];
+    // api-used: reads data
+    return (await this.call('GET', `/graphs?limit=200`)).data || [];
+  }
   // api-used: reads data
   async graph(g) {
     return (await this.call('GET', `/graphs/${g}`)).data || {};
