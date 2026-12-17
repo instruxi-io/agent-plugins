@@ -34,15 +34,22 @@ const nodes = [
 let reviewItems = null;
 // the frontier (node keys); null = the stub has no frontier route (404), as before
 let frontier = null;
+// the frontier's held list ({node_id, key, why}); undefined = the server sends none (the hosted service before G2)
+let held;
+// node id -> its runs; a node not in it answers 404
+const runs = {};
 const srv = http.createServer((req, res) => {
   const send = (c, b) => {
     res.writeHead(c, { 'content-type': 'application/json' });
     res.end(JSON.stringify(b));
   };
   if (req.headers['x-api-key'] !== 'good') return send(401, {});
+  const rm = /^\/graphs\/g1\/nodes\/([^/?]+)\/runs/.exec(req.url);
+  if (rm) return runs[rm[1]] ? send(200, { data: runs[rm[1]] }) : send(404, {});
   if (req.url.startsWith('/graphs/g1/nodes')) return send(200, { data: nodes, meta: { total: nodes.length } });
   if (reviewItems && req.url.startsWith('/graphs/g1/review')) return send(200, { data: reviewItems });
-  if (frontier && req.url.startsWith('/graphs/g1/frontier')) return send(200, { data: nodes.filter((n) => frontier.includes(n.key)) });
+  if (frontier && req.url.startsWith('/graphs/g1/frontier'))
+    return send(200, { data: nodes.filter((n) => frontier.includes(n.key)), ...(held !== undefined ? { held } : {}) });
   send(404, {});
 });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -139,6 +146,37 @@ await t("status answers each review item with its own actions: the row's, else i
   } finally {
     nodes.pop();
     reviewItems = null;
+  }
+});
+await t('status lists a gate held by its decision as needs you, with the command that decides it again', async () => {
+  const gate = { id: 'n-ok', key: 'approve', status: 'blocked', type: 'gate', title: 'Ship it?', data: { options: ['yes', 'no'], proceed: ['yes'] } };
+  nodes.push(gate);
+  frontier = ['c', 'd'];
+  const decide = /^gates held by a decision \(1\):[^\n]*\n {2}approve: Ship it\?[^\n]*\n {4}answer: ! graphwatch decide g1 approve yes\|no --note "<why>"$/m;
+  try {
+    // the hosted service after G2: the frontier names it
+    held = [{ node_id: 'n-ok', key: 'approve', why: 'gate_held' }];
+    let r = await run(['status', 'g1']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, decide, r.out);
+    assert.match(r.out, /2 needs you$/m, 'the held gate and the verifying node');
+    assert.doesNotMatch(r.out, /gates waiting on earlier nodes[^\n]*approve/);
+    // Graph Watch Lite's runs and the hosted service before G2: no list, the decided run against data.proceed
+    held = undefined;
+    runs['n-ok'] = [{ id: 'r1', attempt: 1, epoch: 1, status: 'succeeded', data: { decided: true, proceed: false }, evidence: [{ decision: 'no' }] }];
+    r = await run(['status', 'g1']);
+    assert.match(r.out, decide, r.out);
+    assert.match(r.out, /approve: Ship it\? \(decided "no"\)/);
+    // a decision that proceeds does not hold it
+    runs['n-ok'] = [{ id: 'r2', attempt: 1, epoch: 1, status: 'succeeded', data: { decided: true, decision: 'yes' } }];
+    r = await run(['status', 'g1']);
+    assert.doesNotMatch(r.out, /gates held by a decision/);
+    assert.match(r.out, /1 needs you$/m);
+  } finally {
+    nodes.pop();
+    frontier = null;
+    held = undefined;
+    delete runs['n-ok'];
   }
 });
 await t('stop with no dispatcher running says so', async () => {

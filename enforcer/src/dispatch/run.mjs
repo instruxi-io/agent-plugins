@@ -53,7 +53,19 @@ import { loadRepoBases } from './prune.mjs';
 import { answerInApp, dispatchDir, graphElsewhere, graphwatch, isHosted, mcpDownFix, noSuchRoute, operatorKey, takesDecisions } from './server.mjs';
 import { DEFAULT_BASE_URL } from '../config.mjs';
 import { clip, parseTs } from './util.mjs';
-import { ATTEND_POLL_SECONDS, ATTEND_NOTE_SECONDS, needsYou, newItems, attentionLine, loadSeen, saveSeen, notify } from './attention.mjs';
+import {
+  ATTEND_POLL_SECONDS,
+  ATTEND_NOTE_SECONDS,
+  HELD_BY_DECISION,
+  heldGates,
+  heldGateItem,
+  needsYou,
+  newItems,
+  attentionLine,
+  loadSeen,
+  saveSeen,
+  notify,
+} from './attention.mjs';
 import { writeLog, redactFile, redactLogsDir, pruneLogs, addSecret, DEFAULT_LOG_DAYS, DEFAULT_LOG_MAX_BYTES } from './logs.mjs';
 import { workerLogName } from './stranded.mjs';
 import { runAttributes } from './otel.mjs';
@@ -1933,14 +1945,31 @@ export class Dispatcher {
   async attention(nodes, frontier = null) {
     let review = [];
     let ready = new Set();
+    let held = null;
     try {
       if (typeof this.api.reviewOpen === 'function') review = await this.api.reviewOpen(this.g);
-      ready = new Set((frontier || (await this.api.frontier(this.g))).map((n) => n.id));
+      const front = frontier || (await this.api.frontier(this.g));
+      ready = new Set(front.map((n) => n.id));
+      if (Array.isArray(front.held)) held = front.held;
     } catch (e) {
       if (!(e instanceof APIError)) throw e;
       this.say(`attention: API error (${e.message}); retrying`);
     }
-    const items = needsYou(nodes, review, ready);
+    // a gate held by its decision is re-decided by a person: from the server's `held` list, else from its decided run
+    const runsOf = typeof this.api.runs === 'function' ? (n) => this.api.runs(this.g, n.id) : null;
+    const items = [...needsYou(nodes, review, ready), ...(await heldGates(nodes, { held, runsOf })).map(heldGateItem)];
+    // anything else the server says only a person can move (a node in review, over its cap) and no item covers yet
+    const refs = new Set(items.map((i) => i.ref));
+    for (const h of held || []) {
+      const ref = String(h?.key ?? h?.node_id ?? '');
+      if (!ref || h?.why === HELD_BY_DECISION || refs.has(ref)) continue;
+      refs.add(ref);
+      items.push({ kind: 'held', id: `held:${ref}:${h.why ?? ''}`, ref, why: `held for a person (${h.why || 'unknown'})` });
+    }
+    this.heldNow =
+      held && held.length
+        ? held.map((h) => `${h?.key ?? h?.node_id} (${h?.why ?? '?'})`)
+        : items.filter((i) => i.held).map((i) => `${i.ref} (${HELD_BY_DECISION})`);
     const seen = loadSeen(this.state);
     const fresh = newItems(seen, items);
     // forget ids that no longer need a person, so a gate re-activated later rings again
@@ -2089,7 +2118,7 @@ export class Dispatcher {
       } else if (a.attend && attendOpen > 0 && !this.workers.size && !launched.length && !busy) {
         idle = 0;
         if (now() - this.attendNoted > ATTEND_NOTE_SECONDS) {
-          this.say(`waiting on you: ${attendOpen} item(s)`);
+          this.say(`waiting on you: ${attendOpen} item(s)${this.heldNow?.length ? `; held: ${this.heldNow.join(', ')}` : ''}`);
           this.attendNoted = now();
         }
         await this.sleep(a.attendPoll * 1000);

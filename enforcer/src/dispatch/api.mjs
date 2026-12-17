@@ -112,11 +112,17 @@ export class API {
   // Advisory assignment only narrows that filter. Required assignment is enforced by the server: a claim this caller
   // may not take is 409 node_reserved (nodeReserved), which the dispatcher skips. The path stays a literal
   // (query after `?`) so scripts/extract-api-usage.mjs sees one route.
+  // The answer's `held` ({node_id, key, why}: what only a person can move; the hosted service from G2) rides on the
+  // returned array as `.held`, and is absent when the server sends none.
+  /** @returns {Promise<any[] & {held?: any[]}>} */
   async frontier(g, forWho = null) {
-    // api-used: reads data
-    if (forWho) return (await this.call('GET', `/graphs/${g}/frontier?for=${encodeURIComponent(forWho)}`)).data || [];
-    // api-used: reads data
-    return (await this.call('GET', `/graphs/${g}/frontier`)).data || [];
+    const d = forWho
+      ? await this.call('GET', `/graphs/${g}/frontier?for=${encodeURIComponent(forWho)}`) // api-used: reads data,held
+      : await this.call('GET', `/graphs/${g}/frontier`); // api-used: reads data,held
+    /** @type {any[] & {held?: any[]}} */
+    const out = d?.data || [];
+    if (Array.isArray(d?.held)) out.held = d.held;
+    return out;
   }
   async nodes(g) {
     const out = [];

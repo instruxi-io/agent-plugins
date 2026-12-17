@@ -45,7 +45,8 @@
       "path": "/graphs/{}/frontier",
       "sends": [],
       "reads": [
-        "data"
+        "data",
+        "held"
       ],
       "headers": []
     },
@@ -57,7 +58,8 @@
       "path": "/graphs/{}/frontier",
       "sends": [],
       "reads": [
-        "data"
+        "data",
+        "held"
       ],
       "headers": []
     },

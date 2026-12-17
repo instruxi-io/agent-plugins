@@ -21,8 +21,10 @@ export function nodeCounts(nodes) {
     left: open.length,
     running: open.filter((n) => n.status === 'running').length,
     ready: open.filter((n) => n.status === 'ready' && !gate(n)).length,
-    needsYou: open.filter((n) => (gate(n) && n.status === 'ready') || ['verifying', 'needs_review', 'failed'].includes(n.status)).length,
-
+    // a blocked gate is held by its decision (or by hand): only a person deciding it again moves the graph
+    needsYou: open.filter(
+      (n) => (gate(n) && n.status === 'ready') || (n.type === 'gate' && n.status === 'blocked') || ['verifying', 'needs_review', 'failed'].includes(n.status),
+    ).length,
     complete: false,
   };
 }
@@ -39,7 +41,8 @@ function rowCounts(g) {
     left: p ? Math.max(0, total - done) : null,
     running: Number(w?.running ?? 0),
     ready: Number(w?.ready ?? 0),
-    needsYou: Number(w?.gates ?? 0) + Number(w?.needs_me ?? 0),
+    // `held` (gates held by a decision) is counted when the service sends it; it leaves them out of `gates`
+    needsYou: Number(w?.gates ?? 0) + Number(w?.needs_me ?? 0) + Number(w?.held ?? 0),
     complete: g.complete === true,
   };
 }
