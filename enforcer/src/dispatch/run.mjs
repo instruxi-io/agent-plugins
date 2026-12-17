@@ -56,7 +56,7 @@ import { ATTEND_POLL_SECONDS, ATTEND_NOTE_SECONDS, needsYou, newItems, attention
 import { writeLog, redactFile, redactLogsDir, pruneLogs, addSecret, DEFAULT_LOG_DAYS, DEFAULT_LOG_MAX_BYTES } from './logs.mjs';
 import { workerLogName } from './stranded.mjs';
 import { runAttributes } from './otel.mjs';
-import { heartbeatAction, readRunState, clearRunState, RUN_STATE_VAR } from '../graph/run-state.mjs';
+import { heartbeatAction, readRunState, clearRunState, RUN_STATE_VAR, runReadState, workerRun } from '../graph/run-state.mjs';
 
 /** Per-worker spend cap passed as --max-budget-usd unless the operator overrides it. */
 export const DEFAULT_MAX_BUDGET_USD = HEADLESS_PROFILE.spend.defaultMaxBudgetUsd;
@@ -79,6 +79,41 @@ export { heartbeatAction };
 
 /** The file a dispatched agent worker's hooks keep its run state in, in the dispatcher's state dir. */
 export const runStatePath = (state, key) => join(state, `run-state-${String(key).replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+
+/** The lease a run is read against when the node names none (the servers' default, and the hooks'). */
+const DEFAULT_LEASE_SECONDS = 300;
+/** A hookless worker's run is read every third of its lease, never more often than this. */
+export const HOOKLESS_POLL_MIN = 15;
+/** The longest one retry-wait sleep: the dispatcher wakes at least this often while it waits on a node's not_before. */
+export const RETRY_WAIT_MAX = 600;
+
+/** Seconds between two reads of a hookless worker's run: a third of the node's lease, at least HOOKLESS_POLL_MIN. */
+export const hooklessPollSeconds = (node, override = null) =>
+  override != null ? override : Math.max(HOOKLESS_POLL_MIN, (Number(node?.lease_seconds) > 0 ? Number(node.lease_seconds) : DEFAULT_LEASE_SECONDS) / 3);
+
+/**
+ * The nodes this dispatcher would work that wait only on the clock: a future not_before (a retry wait set after a
+ * failed report, or a scheduled start), or the hosted work state's opens_at, or a wait_until. Each {key, at} (epoch
+ * seconds), earliest first. A node that is finished, running, verifying or held for a person is not waiting; nor is
+ * one outside --types, reserved for someone else, or one this dispatcher already gave up on (stopped, denied, out of
+ * attempts).
+ */
+export function retryWaits(
+  nodes,
+  { types = null, stopped = new Set(), denied = new Map(), attempts = new Map(), maxAttempts = Infinity, at = Date.now() / 1000 } = {},
+) {
+  const out = [];
+  for (const n of nodes || []) {
+    if (!n || n.key === LEASE_KEY || n.data?.dispatcher_lease || n.data?.triage_of) continue;
+    if (['done', 'cancelled', 'running', 'verifying', 'needs_review', 'skipped'].includes(n.status) || n.archived_at) continue;
+    if (types && !types.has(n.type)) continue;
+    if (n.viewer_can_claim === false || n.claim_block) continue;
+    if (stopped.has(n.key) || denied.has(n.key) || (attempts.get(n.key) || 0) >= maxAttempts) continue;
+    const when = [n.not_before, n.opens_at, n.wait_until].map((v) => parseTs(v)).filter((v) => v != null && v / 1000 > at);
+    if (when.length) out.push({ key: n.key, at: Math.min(...when) / 1000 });
+  }
+  return out.sort((a, b) => a.at - b.at || String(a.key).localeCompare(String(b.key)));
+}
 
 /** The harness a worker was launched on; a worker without one (an older record) is claude. */
 export const workerHarness = (w) => w?.harness || 'claude';
@@ -181,6 +216,7 @@ export function defaultArgs(o = {}) {
     grok: null,
     codex: null,
     leaseRenew: LEASE_TTL / 3,
+    hooklessPoll: null, // seconds between reads of a hookless worker's run; null is a third of the lease, at least 15
     killGrace: 30,
     mergeAllow: [],
     prView: null,
@@ -780,6 +816,8 @@ export class Dispatcher {
       warmBorn: warmed ? warmed.born : now(),
       runState,
       runId: null,
+      // no hook writes the run-state file for this worker: the dispatcher reads its run itself (pollRunState)
+      hookless: Boolean(adapter.hookless?.(r)),
     };
     this.workers.set(n.key, w);
     this.peak = Math.max(this.peak, this.workers.size);
@@ -918,6 +956,49 @@ export class Dispatcher {
     // reclaimed or finished after the worker's own report is that report closing the run: let the worker finish
     if (act === 'continue' || (act === 'drop' && rs.reported)) return;
     this.say(`heartbeat ${w.key}: ${state} (seen by the worker's hooks${w.runId ? `, run ${w.runId}` : ''})`);
+    if (act === 'over_cap') await this.stopOverCap(w, why ?? true);
+    else await this.stopForServer(w, state);
+  }
+
+  /**
+   * A worker whose harness runs none of the plugin's hooks (gemini; codex on an endpoint route) writes no run-state
+   * file, so the dispatcher reads its run instead: GET /graphs/{g}/nodes/{n}/runs and the node's open node_over_cap
+   * review items, both plain reads on the hosted service and on Graph Watch Lite. Never a heartbeat: the lease lives on
+   * the node and only the claim and the run's own heartbeats extend it, so a worker that stopped heartbeating still
+   * loses it. At most one read every third of the lease (at least HOOKLESS_POLL_MIN s) per worker, and only for these
+   * workers. The run is the one the worker's stream claimed, else the node's only running run opened since the launch
+   * (workerRun). The state is acted on as watchRunState acts on the hooks' (heartbeatAction); reclaimed or finished is
+   * acted on only when two reads in a row say so and the worker has not called graph_report, so a worker's own report
+   * is never taken for a run ended under it.
+   */
+  async pollRunState(w) {
+    if (w.hbStop || !w.hookless || !alive(w.proc)) return;
+    if (w.runState && readRunState(w.runState)) return; // its hooks are writing after all: watchRunState has it
+    const t = now();
+    if (w.polledAt && t - w.polledAt < hooklessPollSeconds(w.node, this.args.hooklessPoll)) return;
+    w.polledAt = t;
+    const s = summarize(w.logPath, workerHarness(w));
+    let run;
+    let caps = [];
+    try {
+      run = workerRun(await this.api.runs(this.g, w.node.id), { runId: w.runId || s.run_id || null, since: w.started });
+      if (!run) return;
+      if (run.status === 'running') caps = await this.api.overCapItems(this.g, w.node.id);
+    } catch (e) {
+      this.say(`run read ${w.key} failed: ${e.message}`);
+      return;
+    }
+    w.runId = run.id ?? run.run_id;
+    const { act, state, why } = heartbeatAction(runReadState(run, caps));
+    if (act === 'drop') {
+      if (s.reported) return; // the worker's own report ended the run
+      if (w.pollSeen !== state) {
+        w.pollSeen = state; // once more before acting: the report may not be in its stream yet
+        return;
+      }
+    } else w.pollSeen = null;
+    if (act === 'continue') return;
+    this.say(`heartbeat ${w.key}: ${state} (read from run ${w.runId}; ${workerHarness(w)} runs no hooks)`);
     if (act === 'over_cap') await this.stopOverCap(w, why ?? true);
     else await this.stopForServer(w, state);
   }
@@ -1405,6 +1486,7 @@ export class Dispatcher {
       }
       const harness = workerHarness(w);
       await this.watchRunState(w);
+      await this.pollRunState(w);
       w.turns = countTurns(w.logPath, harness);
       if (alive(w.proc) && w.turns > w.maxTurns) {
         this.say(`turn cap: ${key} at ${w.turns} turns > ${w.maxTurns}, stopping it`);
@@ -1761,6 +1843,12 @@ export class Dispatcher {
     return rest.length ? ver : [];
   }
 
+  /** The nodes this dispatcher would work that wait only on the clock (retryWaits). */
+  retryWaits(nodes) {
+    const a = this.args;
+    return retryWaits(nodes, { types: this.types, stopped: this.stopped, denied: this.denied, attempts: this.attempts, maxAttempts: a.maxAttempts, at: now() });
+  }
+
   async renewIfDue() {
     if (now() - this.leaseAt <= this.args.leaseRenew) return true;
     if (!(await this.lease.renew())) return false;
@@ -1917,6 +2005,7 @@ export class Dispatcher {
         this.say(`attention failed (${e.name}: ${e.message}); continuing`);
       }
       const waiting = a.exitWhenIdle ? [] : this.verifyingGate(nodes);
+      const waits = !a.exitWhenIdle && !this.workers.size && !launched.length && !busy ? this.retryWaits(nodes) : [];
       if (waiting.length && !this.workers.size && !launched.length && !busy) {
         idle = 0;
         if (now() - this.verdictNoted > 600) {
@@ -1933,6 +2022,17 @@ export class Dispatcher {
         continue;
       } else if (!a.exitWhenIdle && (this.holds.size || this.refused.size) && !this.workers.size && !launched.length && !busy) {
         idle = 0; // a down endpoint, or a refused private/unknown route, is waiting, not done
+      } else if (waits.length) {
+        // a node waiting on its not_before (a retry after a failed report) is pending work, not done: sleep until the
+        // earliest one comes (at most RETRY_WAIT_MAX, and never past the dispatcher lease's renewal), then look again
+        idle = 0;
+        const said = waits.map((w) => `${w.key}@${w.at}`).join(',');
+        if (said !== this.retryNoted) {
+          this.retryNoted = said;
+          this.say(`retrying ${waits.map((w) => `${w.key} at ${stamp(w.at)}`).join(', ')}; nothing else runnable or running, waiting`);
+        }
+        await this.sleep(Math.max(1, Math.min(waits[0].at - now(), RETRY_WAIT_MAX, a.leaseRenew || RETRY_WAIT_MAX)) * 1000);
+        continue;
       } else if (!this.workers.size && !launched.length && !busy) {
         if (++idle >= 2) {
           const left = nodes

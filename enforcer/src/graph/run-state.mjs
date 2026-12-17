@@ -34,6 +34,47 @@ export function heartbeatAction(hb) {
   return { act: 'continue', state, why: null };
 }
 
+/**
+ * A run's state as plain reads show it, for a worker whose harness runs none of the hooks (gemini; codex on an endpoint
+ * route), in the shape heartbeatAction reads. `run` is the run's row from GET /graphs/{g}/nodes/{n}/runs and
+ * `overCap` the open node_over_cap review items on its node (GET /graphs/{g}/review?kind=node_over_cap&node_id=). The
+ * mapping is the heartbeat's own (enforcer-graph internal/runs/heartbeat.go, Graph Watch Lite dag/frontier.go):
+ *   status abandoned                       -> reclaimed
+ *   status succeeded | failed | cancelled  -> finished (any status but running)
+ *   running and cancel_requested true      -> cancel_requested (neither server puts it on the run row today)
+ *   running and an open over_cap item      -> over_cap, with the item's reason
+ *   running                                -> ok
+ * No row is ok: nothing is known, so nothing is done.
+ */
+export function runReadState(run, overCap = []) {
+  if (!run || typeof run !== 'object') return { state: 'ok' };
+  const status = String(run.status || '');
+  if (status === 'abandoned') return { state: 'reclaimed' };
+  if (status && status !== 'running') return { state: 'finished' };
+  if (run.cancel_requested === true) return { state: 'cancel_requested' };
+  const id = run.id ?? run.run_id;
+  const item = (Array.isArray(overCap) ? overCap : []).find((i) => i?.over_cap?.run_id && i.over_cap.run_id === id);
+  if (item) return { state: 'over_cap', over_cap: typeof item.over_cap.reason === 'string' && item.over_cap.reason ? item.over_cap.reason : true };
+  return { state: 'ok' };
+}
+
+/**
+ * Which of a node's runs a hookless worker holds. The worker claims its own run, so: the run id its own stream shows
+ * (the claim card's run.run_id, summarize's run_id) when there is one; else the node's only running run that opened at
+ * or after the worker's launch (`since`, epoch seconds; `skew` seconds of clock difference allowed). None, or more than
+ * one, is null: the dispatcher acts on nothing rather than on someone else's run.
+ */
+export function workerRun(runs, { runId = null, since = 0, skew = 5 } = {}) {
+  const rows = Array.isArray(runs) ? runs.filter((r) => r && typeof r === 'object') : [];
+  if (runId) return rows.find((r) => (r.id ?? r.run_id) === runId) || null;
+  const mine = rows.filter((r) => {
+    if (r.status !== 'running') return false;
+    const t = Date.parse(String(r.started_at || r.created_at || ''));
+    return Number.isFinite(t) && t / 1000 >= since - skew;
+  });
+  return mine.length === 1 ? mine[0] : null;
+}
+
 const target = (env) => {
   const p = env?.[RUN_STATE_VAR];
   return typeof p === 'string' && p ? p : null;

@@ -85,4 +85,6 @@ export default {
   prepare: (plan) => ({ env: plan.telemetryOff ? { GEMINI_TELEMETRY_ENABLED: 'false' } : {}, cleanup: [] }),
   promptRules: () => nonClaudeGitRules(LAND_PR),
   events: geminiEvents,
+  // Gemini loads none of the plugin's hooks: nothing writes the run-state file, so the dispatcher reads the run itself.
+  hookless: () => true,
 };

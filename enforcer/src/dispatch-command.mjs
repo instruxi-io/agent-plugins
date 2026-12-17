@@ -295,6 +295,21 @@ export function failedLines(n) {
 
 const last = (arr) => (arr.length ? arr[arr.length - 1] : null);
 
+/**
+ * Open nodes that wait only on the clock: a future not_before (a retry wait after a failed report, or a scheduled
+ * start), the hosted opens_at, or a wait_until. [{key, at}] (at: ISO minute), earliest first. The dispatcher keeps
+ * running for these instead of exiting.
+ */
+export function retryingNodes(nodes, at = Date.now()) {
+  const out = [];
+  for (const n of nodes || []) {
+    if (['done', 'cancelled', 'running', 'verifying', 'needs_review', 'skipped'].includes(n?.status) || n?.data?.dispatcher_lease) continue;
+    const when = [n.not_before, n.opens_at, n.wait_until].map((v) => Date.parse(String(v ?? ''))).filter((t) => Number.isFinite(t) && t > at);
+    if (when.length) out.push({ key: n.key, t: Math.min(...when) });
+  }
+  return out.sort((a, b) => a.t - b.t).map(({ key, t }) => ({ key, at: new Date(t).toISOString().slice(0, 16).replace('T', ' ') + 'Z' }));
+}
+
 /** The graph's open review items, or null when the queue cannot be read. */
 async function openReviewItems(base, graph, h) {
   try {
@@ -357,7 +372,10 @@ export async function statusText(graph, env = process.env) {
   const review = open.filter(
     (n) => n.status === 'verifying' || n.status === 'needs_review' || ['rejected', 'escalated'].includes(n.verdict?.state || n.verification?.state),
   );
-  const needsYou = open.filter((n) => gates.includes(n) || review.includes(n) || n.status === 'failed');
+  // a failed node the server will retry (its not_before is still ahead) is waiting on the clock, not on a person
+  const retrying = retryingNodes(open);
+  const retryKeys = new Set(retrying.map((r) => r.key));
+  const needsYou = open.filter((n) => gates.includes(n) || review.includes(n) || (n.status === 'failed' && !retryKeys.has(n.key)));
   const mins = (n) => {
     const t = Date.parse(n.updated_at || n.started_at || '');
     return Number.isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 60000)) : '?';
@@ -371,6 +389,7 @@ export async function statusText(graph, env = process.env) {
   for (const n of workers) L.push(`  ${n.key}  ${mins(n)} min  ${model(n)}`);
   if (!workers.length) L.push('  none running');
   if (running) for (const l of endpointLines(pids?.endpoints)) L.push(l);
+  for (const r of retrying) L.push(`retrying ${r.key} at ${r.at}`);
   L.push(`nodes: ${done.length} done, ${open.length} open, ${landing.length} landing blocked, ${needsYou.length} needs you`);
   L.push(`needs you: ${needsYou.length}`);
   for (const n of landing) L.push(`  landing blocked: ${n.key}`);
