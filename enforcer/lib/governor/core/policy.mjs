@@ -149,6 +149,41 @@ export function rateFor(model, prompt = 0) {
   return { key: m.key, p: m.p, in: r.in, out: r.out, cin: r.cin ?? r.in * 0.1 };
 }
 
+// A web search or fetch is billed per request, $10 per 1000, whatever model
+// asked for it.
+export const SERVER_TOOL_USD = 0.01;
+
+/**
+ * What one API response cost in dollars at list prices: `u` is the message's `usage` as Claude Code writes it to the
+ * transcript and its stream-json output, `model` the model that answered it. Shared by the governor's meter
+ * (adapters/claude-code/usage.mjs), the graph hooks and the dispatcher (a run's `usage.cost_usd`), so every reader prices a message the same way.
+ *
+ * A session that switched models part-way is a mix, and pricing the whole transcript at whatever is current
+ * mis-states it by the ratio between the two, so each message is priced at its own model.
+ * Cache writes are not one price. A 5-minute TTL costs 1.25x input, a 1-hour TTL costs 2x, and usage.cache_creation
+ * carries the split. v2 weighted every write at 1.25x, so any session on the 1-hour TTL was metered low -- measured
+ * at 10.7% under on a real session whose 85,623 cache-creation tokens were ALL ephemeral_1h. The flat figure is used
+ * only when the breakdown is absent.
+ * Output and cache reads at the model's own rates, not a weight shared by every Claude model: the 5.5 family reads
+ * cache at 0.05x input, not 0.1x, and a session is mostly cache reads. Haiku 5.5's rate also depends on how long THIS
+ * request's prompt was. Server tools bill per request, not per token; the figure is small but it is not zero on a
+ * research-heavy run.
+ */
+export function messageUsd(u, model) {
+  if (!u || typeof u !== 'object') return 0;
+  const cc = u.cache_creation || {};
+  const h1 = cc.ephemeral_1h_input_tokens || 0;
+  const m5 = cc.ephemeral_5m_input_tokens || 0;
+  const flat = u.cache_creation_input_tokens || 0;
+  const written = h1 || m5 ? h1 + m5 : flat;
+  const read = u.cache_read_input_tokens || 0;
+  const r = rateFor(model || '', (u.input_tokens || 0) + read + written);
+  const write = h1 || m5 ? 2 * h1 + 1.25 * m5 : 1.25 * flat;
+  const st = u.server_tool_use || {};
+  const calls = (st.web_search_requests || 0) + (st.web_fetch_requests || 0);
+  return ((u.input_tokens || 0) * r.in + (u.output_tokens || 0) * r.out + write * r.in + read * r.cin) / 1e6 + calls * SERVER_TOOL_USD;
+}
+
 // Cost weights relative to input=1, for turning raw usage into effective tokens.
 export function weightsFor(model) {
   const m = priceOf(model);

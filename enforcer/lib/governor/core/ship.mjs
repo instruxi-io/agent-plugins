@@ -62,6 +62,21 @@ export function installId() {
   return id;
 }
 
+/**
+ * The graph attribution a receipt carries in its body, as the OTel attribute names Graph Watch Lite and the hosted
+ * service read as a declared link (src/dispatch/otel.mjs): enforcer.run_id from the decision record, enforcer.graph_id,
+ * enforcer.node_key and enforcer.node_id from the receipt. Only what the body says: a label, never a claim.
+ */
+export function receiptAttribution(entry) {
+  const vals = {
+    'enforcer.run_id': entry?.decision?.run_id,
+    'enforcer.graph_id': entry?.graph_id,
+    'enforcer.node_key': entry?.node_key,
+    'enforcer.node_id': entry?.node_id,
+  };
+  return Object.entries(vals).filter(([, v]) => typeof v === 'string' && v);
+}
+
 const kv = (key, value) => ({ key, value: typeof value === 'boolean' ? { boolValue: value } : { stringValue: String(value) } });
 
 /**
@@ -95,6 +110,8 @@ export function toOtlp(lines, prev, install, version = '') {
     }
   };
   let newer;
+  // the attribution shared by every record of the batch, for the resource (null once two records differ)
+  let shared;
   for (const line of lines) {
     const { hash, ...entry } = line;
     // A line hashed under a version this shipper does not know is not sent at
@@ -139,6 +156,12 @@ export function toOtlp(lines, prev, install, version = '') {
     if (typeof entry.harness === 'string' && entry.harness) record.attributes.push(kv('enforcer.receipt.harness', entry.harness));
     if (typeof entry.adapter_version === 'string' && entry.adapter_version)
       record.attributes.push(kv('enforcer.receipt.adapter_version', entry.adapter_version));
+    // The run, graph and node the receipt names, per record: a batch may hold receipts of several runs (a worker's
+    // lane persists across its runs), so the resource can only carry what all of them share (below).
+    const attribution = receiptAttribution(entry);
+    for (const [k, v] of attribution) record.attributes.push(kv(k, v));
+    const sig = JSON.stringify(attribution);
+    shared = shared === undefined ? sig : shared === sig ? shared : null;
     records.push(record);
   }
   return {
@@ -146,7 +169,13 @@ export function toOtlp(lines, prev, install, version = '') {
       resourceLogs: [
         {
           resource: {
-            attributes: [kv('service.name', 'enforcer-governor'), kv('enforcer.install_id', install), ...(version ? [kv('service.version', version)] : [])],
+            attributes: [
+              kv('service.name', 'enforcer-governor'),
+              kv('enforcer.install_id', install),
+              ...(version ? [kv('service.version', version)] : []),
+              // every record names the same graph and node: say so on the resource too, where OTEL_RESOURCE_ATTRIBUTES puts it
+              ...(shared ? JSON.parse(shared).map(([k, v]) => kv(k, v)) : []),
+            ],
           },
           scopeLogs: [{ scope: { name: RECEIPT_SCOPE }, logRecords: records }],
         },

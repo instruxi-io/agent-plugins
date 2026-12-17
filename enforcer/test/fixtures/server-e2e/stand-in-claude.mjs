@@ -53,10 +53,13 @@ async function tool(name, args) {
   return out.structuredContent || JSON.parse(out.content[0].text);
 }
 async function telemetry() {
+  // --settings over the user's settings, key by key, as Claude Code applies them
   const user = readJson(join(homedir(), DOT, 'settings.json'));
-  const env = { ...user.env, ...JSON.parse(flag('--settings') || '{}').env };
+  const given = JSON.parse(flag('--settings') || '{}');
+  const env = { ...user.env, ...given.env };
   if (env.CLAUDE_CODE_ENABLE_TELEMETRY !== '1' || env.OTEL_LOGS_EXPORTER === 'none') return null;
-  const extra = user.otelHeadersHelper ? JSON.parse(sh(user.otelHeadersHelper, { env }).stdout || '{}') : {};
+  const helper = given.otelHeadersHelper || user.otelHeadersHelper;
+  const extra = helper ? JSON.parse(sh(helper, { env }).stdout || '{}') : {};
   const to = `${env.OTEL_EXPORTER_OTLP_ENDPOINT}/v1/logs`;
   await fetch(to, { method: 'POST', headers: { 'content-type': 'application/json', ...extra }, body: '{}' }).catch(() => {});
   return to;

@@ -12,7 +12,7 @@
 // and an OTLP export that gets a 401 is dropped, not retried. So on that path a token that
 // would expire before the next call is refreshed now (TELEMETRY_REFRESH_SKEW_MS), not
 // within 60s of expiry. The path is recognised by the entry script: the shim telemetry.mjs
-// writes is named otel-headers.mjs, in every version that has written one.
+// writes is named otel-headers.mjs, in every version that has written one; or by --otel.
 //
 // Signed out, it prints {} and exits 0. The server then answers 401 with its
 // OAuth discovery challenge, so a client that can sign in on its own still
@@ -21,7 +21,9 @@ import { basename } from 'node:path';
 import { authHeaders, exporterServer } from '../src/credentials.mjs';
 import { TELEMETRY_REFRESH_SKEW_MS, status } from '../lib/governor/adapters/claude-code/telemetry.mjs';
 
-const forTelemetry = basename(process.argv[1] || '') === 'otel-headers.mjs';
+// The OTel helper either way: run through the shim (otel-headers.mjs), or with --otel, as the dispatcher's --settings
+// names it for a worker whose export it points at the server it dispatches against (src/dispatch/harness/claude.mjs).
+const forTelemetry = basename(process.argv[1] || '') === 'otel-headers.mjs' || process.argv.slice(2).includes('--otel');
 // Where the headers go. Claude Code names the MCP server it asks for, and runs the OTel helper with the exporter's
 // endpoint in the environment (or leaves it in the settings it was read from). A credential is printed only when it
 // belongs to that server, so the key of a local app never reaches the hosted MCP server or the hosted exporter. Run by

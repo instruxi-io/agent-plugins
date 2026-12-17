@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { clip, pyJson, isObj, truthy } from './util.mjs';
 import { events } from './stream.mjs';
 import { untrustedBlock } from '../../lib/governor/profiles/headless-worker.mjs';
+import { claimedRun, toolText } from './card.mjs';
+
+export { claimedRun, toolText };
 
 export const DELIVER_SKILL = 'deliver-via-github-pr';
 export const DECISION_PREFIX = 'enforcer-governor:decision ';
@@ -49,12 +52,6 @@ function* strings(o) {
   if (typeof o === 'string') yield o;
   else if (Array.isArray(o)) for (const v of o) yield* strings(v);
   else if (isObj(o)) for (const v of Object.values(o)) yield* strings(v);
-}
-
-export function toolText(content) {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.map((c) => (isObj(c) ? c.text || '' : '')).join('');
-  return '';
 }
 
 function parseJson(text) {
@@ -138,25 +135,6 @@ export function denialClass(s) {
     for (const r of recs) if (pick(r.code)) return [kind, r];
   }
   return ['denied', recs[0]];
-}
-
-const RUN_ID = /^[0-9a-f-]{36}$/;
-/**
- * The run a claim card opened: its `run.run_id`. Not the first run_id in the text: a card also quotes earlier runs
- * (observations, upstream notes), and a server that sorts keys puts those first. A card that is not JSON (cut short)
- * still names its own run inside its `run` object; a bare run_id is the last resort.
- */
-export function claimedRun(text) {
-  try {
-    const j = JSON.parse(text);
-    const d = isObj(j?.data) ? j.data : j;
-    const id = d?.run?.run_id ?? d?.run_id;
-    if (typeof id === 'string' && RUN_ID.test(id)) return id;
-  } catch {
-    /* not JSON: read the text */
-  }
-  const m = /"run"\s*:\s*\{[^{}]*?"run_id"\s*:\s*"([0-9a-f-]{36})"/.exec(text) || /"run_id"\s*:\s*"([0-9a-f-]{36})"/.exec(text);
-  return m ? m[1] : null;
 }
 
 /** turns, result subtype, permission denials, cost, the run id the worker claimed and whether it reported. */

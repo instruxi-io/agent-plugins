@@ -43,6 +43,7 @@ import { WarmPool, laneOf, collectHandoffs, handoffAskFor, DEFAULT_WARM_MAX_NODE
 import { summarize, failedOutcome, workerPrompt, remediationPrompt, harnessLimitText, limitResetAt, judgeLines, denialClass } from './summarize.mjs';
 import { classifyStop, planStopWrites, questionStopPlan, stopStep } from './stop.mjs';
 import { countTurns, countCompactions } from './stream.mjs';
+import { StreamMeter, DEFAULT_USAGE_EVERY } from './live-usage.mjs';
 import { unsafeIdent } from './ident.mjs';
 import { needsRunnerRecords, attachRunnerRecords, latestRun, runDone } from './check-records.mjs';
 import { checkDestructiveMerge } from './git-guard.mjs';
@@ -192,6 +193,7 @@ export function defaultArgs(o = {}) {
     exitWhenIdle: false,
     for: null, // --for me|mine: take only nodes assigned to the caller (me: or to nobody); null takes any node
     heartbeat: 120,
+    usageEvery: DEFAULT_USAGE_EVERY, // seconds between live usage posts of one worker, at the least (live-usage.mjs)
     landTimeout: 3000,
     stateDir: null,
     stopFile: null,
@@ -818,6 +820,9 @@ export class Dispatcher {
       runId: null,
       // no hook writes the run-state file for this worker: the dispatcher reads its run itself (pollRunState)
       hookless: Boolean(adapter.hookless?.(r)),
+      // the run's usage read live from a claude worker's stream and posted as its claimant (liveUsage)
+      meter: harness === 'claude' ? new StreamMeter(logPath) : null,
+      claimant: this.claimantApi(token),
     };
     this.workers.set(n.key, w);
     this.peak = Math.max(this.peak, this.workers.size);
@@ -918,6 +923,71 @@ export class Dispatcher {
     if (state !== 'ok') this.say(`heartbeat ${w.key}: ${state}`);
     if (act === 'over_cap') await this.stopOverCap(w, why ?? true);
     else if (act === 'cancel' || act === 'drop') await this.stopForServer(w, state);
+  }
+
+  // ---- live usage (./live-usage.mjs)
+  /** Post the live usage of every worker every `usageEvery` seconds, beside the main loop (which sleeps --interval). */
+  startUsageTicker() {
+    const every = this.args.usageEvery ?? DEFAULT_USAGE_EVERY;
+    if (!(every > 0) || this.usageTimer) return;
+    this.usageTimer = setInterval(() => {
+      this.usageTick().catch((e) => this.say(`live usage: ${e.message}`));
+    }, every * 1000);
+    this.usageTimer.unref?.();
+  }
+
+  stopUsageTicker() {
+    if (this.usageTimer) clearInterval(this.usageTimer);
+    this.usageTimer = null;
+  }
+
+  /** One pass of liveUsage over the workers; a pass still running is not started again. */
+  async usageTick() {
+    if (this.usageBusy) return;
+    this.usageBusy = true;
+    try {
+      for (const w of [...this.workers.values()]) await this.liveUsage(w);
+    } finally {
+      this.usageBusy = false;
+    }
+  }
+
+  /**
+   * A claude worker's run usage so far (turns, tokens, cost_usd), read from its stream, posted on the run's heartbeat as
+   * the run's claimant when the stream shows a new turn since the last post and at least `usageEvery` seconds have
+   * passed. The heartbeat is the one call that stores a running total AND answers `over_cap` in the same reply on both
+   * the hosted service and Graph Watch Lite; the worker's hooks heartbeat only every third of the lease. Sent only after
+   * a new turn, so it never extends the lease of a worker that has stopped working. over_cap stops the worker as the
+   * hooks' answer does (stopOverCap); cancel_requested as well; reclaimed and finished are left to the hooks (the
+   * worker's own report closes its run). A failed post is said once per worker and never stops it. Returns the body sent.
+   */
+  async liveUsage(w, at = now()) {
+    if (!w.meter || w.hbStop || !alive(w.proc)) return null;
+    const m = w.meter.poll();
+    if (!m.runId || m.reported || m.turns <= (w.usageTurns || 0)) return null;
+    if (at - (w.usageAt || 0) < (this.args.usageEvery ?? DEFAULT_USAGE_EVERY)) return null;
+    const body = m.usage({ model: w.model || null, endpoint: Boolean(w.endpoint) });
+    if (!body) return null;
+    w.usageAt = at;
+    w.usageTurns = m.turns;
+    let hb;
+    try {
+      hb = await (w.claimant || this.api).heartbeatUsage(this.g, w.node.id, m.runId, body);
+    } catch (e) {
+      if (!w.usageSaid) {
+        w.usageSaid = true;
+        this.say(`usage ${w.key}: live post on run ${m.runId} failed (${typeof e.detail === 'function' ? e.detail() : e.message}); said once`);
+      }
+      return null;
+    }
+    const { act, state, why } = heartbeatAction(hb);
+    if (act === 'over_cap' || act === 'cancel') {
+      this.say(`heartbeat ${w.key}: ${state} (live usage run=${m.runId} turns=${body.turns ?? '-'} cost_usd=${body.cost_usd ?? '-'})`);
+      if (act === 'over_cap') await this.stopOverCap(w, why ?? true);
+      else await this.stopForServer(w, state);
+      this.wakeUp();
+    }
+    return body;
   }
 
   /** The server says this worker is over its cap: stop it cleanly, spend no attempt on it, do not report the run. */
@@ -1271,9 +1341,10 @@ export class Dispatcher {
   }
 
   /**
-   * After a worker exits, on a harness whose adapter has usageAfterExit (codex): post its run's token usage, once,
-   * from the finished stream. A codex worker completes its run through MCP before it exits, without usage; the totals
-   * are only known from its --json stream afterwards. Skipped (one line) with no run id or no usage in the stream; a
+   * After a worker exits, on a harness whose adapter has usageAfterExit (codex, claude): post its run's token usage,
+   * once, from the finished stream. A codex worker completes its run through MCP before it exits, without usage; the
+   * totals are only known from its --json stream afterwards. A claude worker's final total includes the turns after its
+   * report (and the turns of a worker stopped over its cap). Skipped (one line) with no run id or no usage in the stream; a
    * server without the route (404/405) is said once per dispatcher. Never throws and never fails the node.
    */
   async recordUsage(w, api = this.api) {
@@ -1288,7 +1359,7 @@ export class Dispatcher {
     let body;
     try {
       s = summarize(w.logPath, workerHarness(w));
-      body = adapter.usageAfterExit(s, { model: w.model || null, endpoint: w.endpoint || null });
+      body = adapter.usageAfterExit(s, { model: w.model || null, endpoint: w.endpoint || null, path: w.logPath });
     } catch (e) {
       this.say(`usage ${w.key}: skipped: could not read the stream: ${e.message}`);
       return null;
@@ -1315,7 +1386,7 @@ export class Dispatcher {
       return null;
     }
     this.say(
-      `usage ${w.key}: recorded run=${s.run_id} input=${body.input_tokens} cache_read=${body.cache_read_input_tokens} cache_creation=${body.cache_creation_input_tokens} output=${body.output_tokens} turns=${body.turns ?? '-'}`,
+      `usage ${w.key}: recorded run=${s.run_id} input=${body.input_tokens} cache_read=${body.cache_read_input_tokens} cache_creation=${body.cache_creation_input_tokens} output=${body.output_tokens} turns=${body.turns ?? '-'} cost_usd=${body.cost_usd ?? '-'}`,
     );
     return body;
   }
@@ -1485,6 +1556,7 @@ export class Dispatcher {
         continue;
       }
       const harness = workerHarness(w);
+      await this.usageTick();
       await this.watchRunState(w);
       await this.pollRunState(w);
       w.turns = countTurns(w.logPath, harness);
@@ -1809,6 +1881,7 @@ export class Dispatcher {
       if (!a.dryRun && !this.workers.size) rmSync(join(this.state, 'pids.json'), { force: true });
       return rc;
     } finally {
+      this.stopUsageTicker();
       for (const [sg, h] of Object.entries(handlers)) process.off(sg, h);
     }
   }
@@ -1916,6 +1989,7 @@ export class Dispatcher {
       if (gone.length) this.say(`pruned ${gone.length} old worker log(s)`, { removed: gone.length });
     }
     this.say(`dispatching graph ${this.g} with ${a.workers} workers${a.for ? `, nodes for ${a.for}` : ''}; stop file ${a.stopFile}`);
+    this.startUsageTicker();
     let idle = 0;
     while (!this.terminating) {
       await this.ciProbe();

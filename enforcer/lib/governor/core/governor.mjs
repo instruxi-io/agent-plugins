@@ -112,7 +112,15 @@ export function createGovernor({ harness = 'unknown', adapterVersion = '', cost 
     // The run this session holds, when the adapter knows one: it rides on the
     // decision record so a parent can tie a refusal to its run.
     // The operator's compliance settings ride on every receipt too (compliance.mjs).
-    const st = { ...stamp, runId: event.runId, graphId: event.worker?.graphId || undefined, compliance: complianceFrom(cfg) };
+    const w = event.worker || {};
+    const st = {
+      ...stamp,
+      runId: event.runId,
+      graphId: w.graphId || undefined,
+      nodeKey: w.nodeKey || undefined,
+      nodeId: w.nodeId || undefined,
+      compliance: complianceFrom(cfg),
+    };
     // The tenant's policy is asked BEFORE taking the lock, and only when a
     // local rule matched: the network must never sit inside the lock, and an
     // unmatched call has nothing to ask about.
