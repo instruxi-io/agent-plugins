@@ -73,6 +73,26 @@ const now = () => Date.now() / 1000;
 const ENDPOINT_LOST = /ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|fetch failed|connection (refused|error|reset)/i;
 
 /** The harness a worker was launched on; a worker without one (an older record) is claude. */
+/**
+ * What a run heartbeat's answer asks of the worker. The state is read wherever the server puts it: `data.state` (the
+ * hosted service and Graph Watch Lite), a top-level `state`, and the older top-level `over_cap` (a reason string or
+ * true). cancel_requested wins over over_cap, as both servers already answer.
+ *   over_cap         -> 'over_cap'  stop; no attempt spent; no report (the run is held for a person)
+ *   cancel_requested -> 'cancel'    stop; report the run cancelled with the error `stopped`
+ *   reclaimed        -> 'drop'      stop; no report (another run owns the node)
+ *   finished         -> 'drop'      stop; no report (the run has already ended)
+ *   ok or unknown    -> 'continue'
+ */
+export function heartbeatAction(hb) {
+  const raw = hb?.state ?? hb?.data?.state;
+  const state = typeof raw === 'string' && raw ? raw : 'ok';
+  const cap = hb?.over_cap ?? hb?.data?.over_cap;
+  const why = typeof cap === 'string' && cap ? cap : null;
+  if (state === 'cancel_requested') return { act: 'cancel', state, why: null };
+  if (state === 'reclaimed' || state === 'finished') return { act: 'drop', state, why: null };
+  if (state === 'over_cap' || cap) return { act: 'over_cap', state: 'over_cap', why };
+  return { act: 'continue', state, why: null };
+}
 export const workerHarness = (w) => w?.harness || 'claude';
 
 /** A worker's pids.json meta beyond start and nonce: the harness, model and route it was launched on. */
@@ -853,22 +873,77 @@ export class Dispatcher {
 
   // ---- supervision
   async heartbeatWorker(w) {
+    if (w.hbStop) return; // already being stopped on an earlier answer: never stop it twice
+    let hb;
     try {
-      const hb = await this.api.heartbeat(this.g, w.node.id, w.runId);
-      const st = hb.state;
-      w.lastHb = now();
-      if (st && st !== 'ok') this.say(`heartbeat ${w.key}: ${st}`);
-      if (hb.over_cap) await this.stopOverCap(w, hb.over_cap);
+      hb = await this.api.heartbeat(this.g, w.node.id, w.runId);
     } catch (e) {
       this.say(`heartbeat ${w.key} failed: ${e.message}`);
+      return;
     }
+    w.lastHb = now();
+    const { act, state, why } = heartbeatAction(hb);
+    if (state !== 'ok') this.say(`heartbeat ${w.key}: ${state}`);
+    if (act === 'over_cap') await this.stopOverCap(w, why ?? true);
+    else if (act === 'cancel' || act === 'drop') await this.stopForServer(w, state);
   }
 
-  /** The server says this worker is over its cap: stop it cleanly, spend no attempt on it. */
+  /** The server says this worker is over its cap: stop it cleanly, spend no attempt on it, do not report the run. */
   async stopOverCap(w, why) {
     w.overCap = true;
+    w.hbStop = { state: 'over_cap', why: typeof why === 'string' ? why : null };
     this.say(`over cap: ${w.key}${typeof why === 'string' ? ` (${clip(why, 120)})` : ''}; stopping it`);
     if (alive(w.proc)) await killGroup(w.proc, this.args.killGrace * 1000);
+  }
+
+  /** cancel_requested (stop, then report it cancelled), reclaimed or finished (stop; the run is not ours to report). */
+  async stopForServer(w, state) {
+    w.hbStop = { state };
+    this.say(
+      state === 'cancel_requested'
+        ? `cancel requested: ${w.key}; stopping it and reporting run ${w.runId} cancelled`
+        : `${state}: ${w.key}; stopping it, run ${w.runId} is not ours to report`,
+    );
+    if (alive(w.proc)) await killGroup(w.proc, this.args.killGrace * 1000);
+  }
+
+  /**
+   * A merge worker stopped on a heartbeat answer has exited. One that still ran to the end (exit 0, no signal) while
+   * being stopped for over_cap or cancel_requested is reported as it finished: the work is done. reclaimed and finished
+   * are never reported. No attempt is spent, and the node is not relaunched this session.
+   */
+  async finishStopped(w) {
+    const { state, why } = w.hbStop;
+    const ex = w.proc.exited || {};
+    if (state !== 'reclaimed' && state !== 'finished' && w.proc.returncode === 0 && !ex.signal) return this.finishMerge(w);
+    if (state !== 'cancel_requested') this.attempts.set(w.key, Math.max(0, (this.attempts.get(w.key) || 0) - 1));
+    if (state === 'over_cap') {
+      this.denied.set(w.key, '-');
+      this.say(`over cap: ${w.key} stopped; not relaunched this session`);
+      const error = why ? `over_cap: ${why}` : 'over_cap';
+      await this.recordStop(
+        w,
+        {},
+        { error, overCap: true },
+        { email: false, complete: false, tried: [{ run: w.runId, harness: null, model: null, route: null, error }] },
+      );
+      return;
+    }
+    if (state === 'cancel_requested') {
+      this.stopped.add(w.key);
+      try {
+        await this.api.complete(this.g, w.node.id, w.runId, {
+          status: 'cancelled',
+          error: 'stopped',
+          data: { report: 'graph-dispatch stopped the lander: a person requested cancel.', runner: 'graph-dispatch' },
+        });
+        this.say(`cancel requested: ${w.key} stopped -> run ${w.runId} cancelled; not relaunched this session`);
+      } catch (e) {
+        this.say(`complete ${w.key} (cancelled) failed: ${e.message}`);
+      }
+      return;
+    }
+    this.say(`${state}: ${w.key} stopped; run ${w.runId} not reported`);
   }
 
   async finishMerge(w) {
@@ -1250,7 +1325,7 @@ export class Dispatcher {
       if (w.kind === 'merge') {
         if (alive(w.proc) && now() - w.lastHb > this.args.heartbeat) await this.heartbeatWorker(w);
         if (!alive(w.proc)) {
-          await this.finishMerge(w);
+          await (w.hbStop ? this.finishStopped(w) : this.finishMerge(w));
           this.workers.delete(key);
         }
         continue;
@@ -1528,6 +1603,11 @@ export class Dispatcher {
       try {
         if (alive(w.proc)) await killGroup(w.proc, Math.min(this.args.killGrace, 10) * 1000);
         let runId = null;
+        if (w.kind === 'merge' && w.hbStop) {
+          // stopped on a heartbeat answer: that answer decides the report, not the shutdown
+          if (!alive(w.proc)) await this.finishStopped(w);
+          continue;
+        }
         if (w.kind === 'merge') runId = w.runId;
         else {
           const s = summarize(w.logPath, workerHarness(w));
