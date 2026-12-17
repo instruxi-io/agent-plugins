@@ -4,7 +4,7 @@
 // network, no gh, no model.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { API } from '../../src/dispatch/api.mjs';
@@ -152,7 +152,11 @@ for (const [shape, mk] of Object.entries(SHAPES)) {
 test('a lander that finishes on its own while being stopped for cancel is reported as it finished', async () => {
   // traps TERM and exits 0: the work completed in the grace window
   const srv = fakeServer(HOSTED('cancel_requested'));
-  const { d, w } = withLander(srv.api, "trap 'exit 0' TERM\nwhile true; do sleep 0.05; done");
+  // the worker marks when its trap is set, so the stop cannot arrive before it (macOS starts bash slowly)
+  const ready = join(mkdtempSync(join(tmpdir(), 'hb-trap-')), 'ready');
+  const { d, w } = withLander(srv.api, `trap 'exit 0' TERM\ntouch '${ready}'\nwhile true; do sleep 0.05; done`);
+  for (let i = 0; i < 200 && !existsSync(ready); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(existsSync(ready), 'the worker set its trap');
   await d.reap();
   assert.ok(!alive(w.proc));
   const done = srv.done();
@@ -162,7 +166,9 @@ test('a lander that finishes on its own while being stopped for cancel is report
 
 test('reclaimed: a lander that exits 0 while being stopped is still not reported', async () => {
   const srv = fakeServer(LITE('reclaimed'));
-  const { d } = withLander(srv.api, "trap 'exit 0' TERM\nwhile true; do sleep 0.05; done");
+  const ready = join(mkdtempSync(join(tmpdir(), 'hb-trap-')), 'ready');
+  const { d } = withLander(srv.api, `trap 'exit 0' TERM\ntouch '${ready}'\nwhile true; do sleep 0.05; done`);
+  for (let i = 0; i < 200 && !existsSync(ready); i++) await new Promise((r) => setTimeout(r, 10));
   await d.reap();
   assert.equal(srv.done().length, 0);
 });
