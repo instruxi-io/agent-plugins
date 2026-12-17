@@ -56,6 +56,7 @@ import { ATTEND_POLL_SECONDS, ATTEND_NOTE_SECONDS, needsYou, newItems, attention
 import { writeLog, redactFile, redactLogsDir, pruneLogs, addSecret, DEFAULT_LOG_DAYS, DEFAULT_LOG_MAX_BYTES } from './logs.mjs';
 import { workerLogName } from './stranded.mjs';
 import { runAttributes } from './otel.mjs';
+import { heartbeatAction, readRunState, clearRunState, RUN_STATE_VAR } from '../graph/run-state.mjs';
 
 /** Per-worker spend cap passed as --max-budget-usd unless the operator overrides it. */
 export const DEFAULT_MAX_BUDGET_USD = HEADLESS_PROFILE.spend.defaultMaxBudgetUsd;
@@ -72,27 +73,14 @@ const stamp = (t) => new Date(t * 1000).toISOString().slice(0, 16).replace('T', 
 const now = () => Date.now() / 1000;
 const ENDPOINT_LOST = /ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|fetch failed|connection (refused|error|reset)/i;
 
+// What a run heartbeat's answer asks of the worker (src/graph/run-state.mjs): shared with the hooks that heartbeat an agent
+// worker's run, so both read the state the same way.
+export { heartbeatAction };
+
+/** The file a dispatched agent worker's hooks keep its run state in, in the dispatcher's state dir. */
+export const runStatePath = (state, key) => join(state, `run-state-${String(key).replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+
 /** The harness a worker was launched on; a worker without one (an older record) is claude. */
-/**
- * What a run heartbeat's answer asks of the worker. The state is read wherever the server puts it: `data.state` (the
- * hosted service and Graph Watch Lite), a top-level `state`, and the older top-level `over_cap` (a reason string or
- * true). cancel_requested wins over over_cap, as both servers already answer.
- *   over_cap         -> 'over_cap'  stop; no attempt spent; no report (the run is held for a person)
- *   cancel_requested -> 'cancel'    stop; report the run cancelled with the error `stopped`
- *   reclaimed        -> 'drop'      stop; no report (another run owns the node)
- *   finished         -> 'drop'      stop; no report (the run has already ended)
- *   ok or unknown    -> 'continue'
- */
-export function heartbeatAction(hb) {
-  const raw = hb?.state ?? hb?.data?.state;
-  const state = typeof raw === 'string' && raw ? raw : 'ok';
-  const cap = hb?.over_cap ?? hb?.data?.over_cap;
-  const why = typeof cap === 'string' && cap ? cap : null;
-  if (state === 'cancel_requested') return { act: 'cancel', state, why: null };
-  if (state === 'reclaimed' || state === 'finished') return { act: 'drop', state, why: null };
-  if (state === 'over_cap' || cap) return { act: 'over_cap', state: 'over_cap', why };
-  return { act: 'continue', state, why: null };
-}
 export const workerHarness = (w) => w?.harness || 'claude';
 
 /** A worker's pids.json meta beyond start and nonce: the harness, model and route it was launched on. */
@@ -743,6 +731,10 @@ export class Dispatcher {
       harness,
     });
     Object.assign(env, prepared.env);
+    // where the worker's own hooks leave its run id and last heartbeat state (src/graph/run-state.mjs); a stale one never stops it
+    const runState = runStatePath(this.state, n.key);
+    clearRunState(runState);
+    env[RUN_STATE_VAR] = runState;
     const proc = spawnWorker(cmd, {
       cwd: path,
       logPath,
@@ -786,6 +778,8 @@ export class Dispatcher {
       // the session's place in the warm pool: how many nodes it has worked, and when it was first launched
       warmNodes: warmed ? warmed.nodes + 1 : 1,
       warmBorn: warmed ? warmed.born : now(),
+      runState,
+      runId: null,
     };
     this.workers.set(n.key, w);
     this.peak = Math.max(this.peak, this.workers.size);
@@ -905,6 +899,85 @@ export class Dispatcher {
         : `${state}: ${w.key}; stopping it, run ${w.runId} is not ours to report`,
     );
     if (alive(w.proc)) await killGroup(w.proc, this.args.killGrace * 1000);
+  }
+
+  /**
+   * An agent worker heartbeats its own run (the plugin hooks), so the dispatcher reads the state those hooks last saw
+   * (src/graph/run-state.mjs) and acts on it as on its own heartbeat's answer: over_cap, cancel_requested, reclaimed and
+   * finished stop the worker. Nothing is sent: a second heartbeat would extend the lease on the worker's behalf. A worker
+   * that reported its run itself is not stopped for reclaimed or finished (its report closed the run). A worker that
+   * already exited is not signalled, but its run is still settled by that state (finishStoppedAgent), never failed as an
+   * orphan.
+   */
+  async watchRunState(w) {
+    if (w.hbStop || !w.runState) return;
+    const rs = readRunState(w.runState);
+    if (!rs) return;
+    if (rs.run_id) w.runId = rs.run_id;
+    const { act, state, why } = heartbeatAction({ state: rs.state, over_cap: rs.why || undefined });
+    // reclaimed or finished after the worker's own report is that report closing the run: let the worker finish
+    if (act === 'continue' || (act === 'drop' && rs.reported)) return;
+    this.say(`heartbeat ${w.key}: ${state} (seen by the worker's hooks${w.runId ? `, run ${w.runId}` : ''})`);
+    if (act === 'over_cap') await this.stopOverCap(w, why ?? true);
+    else await this.stopForServer(w, state);
+  }
+
+  /**
+   * An agent worker stopped on its run's state has exited. over_cap: no attempt spent, nothing reported, not relaunched
+   * this session, and the data.stop note posted. cancel_requested: the run is reported `cancelled` with the error
+   * `stopped`, once, unless the worker reported it itself; not relaunched this session. reclaimed and finished: never
+   * reported, no attempt spent.
+   */
+  async finishStoppedAgent(w, s) {
+    const { state } = w.hbStop;
+    const key = w.key;
+    const harness = workerHarness(w);
+    const rs = readRunState(w.runState);
+    const runId = w.runId || rs?.run_id || s.run_id || null;
+    if (state === 'over_cap') {
+      this.attempts.set(key, Math.max(0, (this.attempts.get(key) || 0) - 1));
+      this.say(`over cap: ${key} stopped; not relaunched this session`);
+      this.denied.set(key, w.path || '-');
+      const why = w.hbStop.why;
+      const error = s.error_text || s.result_text || (why ? `over_cap: ${why}` : 'over_cap');
+      await this.recordStop(
+        w,
+        s,
+        { error, overCap: true },
+        {
+          email: false,
+          complete: false,
+          tried: this.triedRows(key, { run: runId, harness, model: w.model || null, route: w.route || null, error }),
+        },
+      );
+      return;
+    }
+    if (state === 'cancel_requested') {
+      this.stopped.add(key);
+      if (rs?.reported || s.reported) {
+        this.say(`cancel requested: ${key} stopped; the worker reported run ${runId || '-'} itself; not relaunched this session`);
+        return;
+      }
+      if (!runId) {
+        this.say(`cancel requested: ${key} stopped; no run id to report; not relaunched this session`);
+        return;
+      }
+      if (w.cancelReported) return;
+      w.cancelReported = true;
+      try {
+        await this.api.complete(this.g, w.node.id, runId, {
+          status: 'cancelled',
+          error: 'stopped',
+          data: { report: 'graph-dispatch stopped the worker: a person requested cancel.', runner: 'graph-dispatch' },
+        });
+        this.say(`cancel requested: ${key} stopped -> run ${runId} cancelled; not relaunched this session`);
+      } catch (e) {
+        this.say(`complete ${key} (cancelled) failed: ${e.message}`);
+      }
+      return;
+    }
+    this.attempts.set(key, Math.max(0, (this.attempts.get(key) || 0) - 1));
+    this.say(`${state}: ${key} stopped; run ${runId || '-'} not reported`);
   }
 
   /**
@@ -1331,34 +1404,18 @@ export class Dispatcher {
         continue;
       }
       const harness = workerHarness(w);
+      await this.watchRunState(w);
       w.turns = countTurns(w.logPath, harness);
       if (alive(w.proc) && w.turns > w.maxTurns) {
         this.say(`turn cap: ${key} at ${w.turns} turns > ${w.maxTurns}, stopping it`);
         await killGroup(w.proc, this.args.killGrace * 1000);
       }
       if (alive(w.proc)) continue;
+      // a worker that exited on its own after its hooks saw a stop state (watchRunState above) is settled by that state
       const s = summarize(w.logPath, harness);
-      if (w.overCap) {
+      if (w.hbStop) {
         this.workers.delete(key);
-        this.attempts.set(key, Math.max(0, (this.attempts.get(key) || 0) - 1));
-        this.say(`over cap: ${key} stopped; not relaunched this session`);
-        this.denied.set(key, w.path || '-');
-        await this.recordStop(
-          w,
-          s,
-          { error: s.error_text || s.result_text || null, overCap: true },
-          {
-            email: false,
-            complete: false,
-            tried: this.triedRows(key, {
-              run: s.run_id || null,
-              harness,
-              model: w.model || null,
-              route: w.route || null,
-              error: s.error_text || s.result_text || null,
-            }),
-          },
-        );
+        await this.finishStoppedAgent(w, s);
         continue;
       }
       // a worker that lost its endpoint: probe it again before the next launch instead of trusting the cached answer
@@ -1603,15 +1660,16 @@ export class Dispatcher {
       try {
         if (alive(w.proc)) await killGroup(w.proc, Math.min(this.args.killGrace, 10) * 1000);
         let runId = null;
-        if (w.kind === 'merge' && w.hbStop) {
+        if (w.kind !== 'merge' && !w.hbStop) await this.watchRunState(w);
+        if (w.hbStop) {
           // stopped on a heartbeat answer: that answer decides the report, not the shutdown
-          if (!alive(w.proc)) await this.finishStopped(w);
+          if (!alive(w.proc)) await (w.kind === 'merge' ? this.finishStopped(w) : this.finishStoppedAgent(w, summarize(w.logPath, workerHarness(w))));
           continue;
         }
         if (w.kind === 'merge') runId = w.runId;
         else {
           const s = summarize(w.logPath, workerHarness(w));
-          runId = s.reported ? null : s.run_id;
+          runId = s.reported || readRunState(w.runState)?.reported ? null : s.run_id;
         }
         if (runId) {
           await this.api.complete(this.g, w.node.id, runId, {
