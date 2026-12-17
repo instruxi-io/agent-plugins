@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.15.2
+
+- enforcer: dispatched workers' telemetry names its graph, node and run: `OTEL_RESOURCE_ATTRIBUTES` carries `enforcer.graph_id`, `enforcer.node_key`, `enforcer.node_id` (and `enforcer.run_id` when the dispatcher holds the run), merged with the operator's own value and, for claude, put in `--settings` so a folder's settings cannot replace it.
+
 ## 1.15.1
 
 - `enforcer dispatch` with no graph picks one instead of printing the usage: `enforcer dispatch list [--json]` (also `--list`) lists the graphs on the server in use (name, id, lifecycle/state, steps left; running and ready first, finished last, a finished one marked as needing a reset to a new epoch), from the hosted list's progress and work counts or, on a server without them such as Graph Watch Lite, from each graph's nodes; on a terminal a bare `enforcer dispatch` shows that list as an arrow-key picker (up/down, Enter, q or Esc cancels) and starts the chosen graph with the flags given, and off a terminal it prints the usage and exits 2 as before; `/enforcer:dispatch` with no graph lists the graphs and asks which to start with `AskUserQuestion`, then starts it with `--attend`.
