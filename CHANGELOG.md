@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.15.3
+
+- enforcer: the dispatcher stops an agent worker (claude, codex, gemini, grok) whose run is over its cap, cancel-requested, reclaimed or finished, as it already did for the landers it heartbeats itself. The worker's own hooks write the run id and each heartbeat's state to a file the dispatcher gives it (`ENFORCER_DISPATCH_RUN_STATE`), and the dispatcher reads it every pass, sending no heartbeat of its own: `over_cap` stops the process group without spending an attempt or reporting and holds the node with the `data.stop` note; `cancel_requested` stops it and reports the run `cancelled` with the error `stopped` once, unless the worker reported it itself; `reclaimed` and `finished` stop it without reporting. The hooks now name `over_cap` to the model (over its cap, stop without reporting) instead of treating it as an unknown state. Before, per-node caps and a person's cancel were only advice to an agent worker.
+- enforcer: the dispatcher acts on a run heartbeat's state wherever the server puts it (`data.state` on the hosted service and Graph Watch Lite, a top-level `state`, the older top-level `over_cap`): `over_cap` stops the lander without spending an attempt or reporting, `cancel_requested` stops it and reports the run `cancelled` with the error `stopped`, `reclaimed` and `finished` stop it without reporting. Before, only a top-level `over_cap` stopped a worker, so against the hosted service caps never stopped one and a cancel was only logged.
+- enforcer: `enforcer dispatch status` offers a gate (lists it under `gates open`, counts it in `needs you`, prints its `decide` command) only when the server's frontier holds it, i.e. it can be decided now; a gate behind a node not yet done is listed under `gates waiting on earlier nodes` without a command. Before, every open gate was offered, and a person decided a doneness check before its bake had run.
+
 ## 1.15.2
 
 - enforcer: dispatched workers' telemetry names its graph, node and run: `OTEL_RESOURCE_ATTRIBUTES` carries `enforcer.graph_id`, `enforcer.node_key`, `enforcer.node_id` (and `enforcer.run_id` when the dispatcher holds the run), merged with the operator's own value and, for claude, put in `--settings` so a folder's settings cannot replace it.
