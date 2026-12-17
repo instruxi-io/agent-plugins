@@ -7,6 +7,7 @@ import { actorKey, dataDir, privateWrite } from '../state.mjs';
 import { saveRun, clearRun, loadRun } from '../run.mjs';
 import { clearEvidence } from '../evidence.mjs';
 import { toolPayload, isObj } from './common.mjs';
+import { heartbeatAction, noteRunState, noteReported } from '../run-state.mjs';
 
 const REF_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -82,6 +83,13 @@ export async function trackRun(inp) {
           branch: cardBranch(out) || undefined,
           claimed_at: new Date().toISOString(),
         });
+        // for the dispatcher that launched this worker, if one did: the run it now holds (a card over its cap says so)
+        noteRunState({
+          graph_id: out.graph_id,
+          node_id: node.node_id,
+          run_id: run.run_id,
+          ...(out.over_cap ? heartbeatAction({ over_cap: out.over_cap }) : { state: 'claimed' }),
+        });
         if (inp.session_id && sid !== inp.session_id) {
           try {
             privateWrite(join(dataDir(), `${inp.session_id}.live`), '');
@@ -91,6 +99,9 @@ export async function trackRun(inp) {
         if (said) return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: said } };
       }
     } else if (name.endsWith('graph_report')) {
+      const held = loadRun(sid);
+      // a refused report (an error answer) is not a report: the dispatcher may still have to close the run
+      if (!(out.success === false || (out.error && !out.status && !out.run_id))) noteReported({ run_id: held?.run_id });
       clearRun(sid);
       if (inp.session_id && sid !== inp.session_id) {
         try {
@@ -98,6 +109,11 @@ export async function trackRun(inp) {
         } catch {}
       }
     } else if (name.endsWith('graph_heartbeat')) {
+      const held = loadRun(sid);
+      if (held && (out.state || out.data?.state || out.over_cap)) {
+        const { state, why } = heartbeatAction(out);
+        noteRunState({ graph_id: held.graph_id, node_id: held.node_id, run_id: held.run_id, state, why });
+      }
       if (out.state === 'reclaimed' || out.state === 'finished') clearRun(sid);
       else if (out.state === 'ok') countHeartbeat(sid);
     }
