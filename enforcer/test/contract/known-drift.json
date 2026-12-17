@@ -35,6 +35,18 @@
       "kind": "read",
       "field": "data.tenant_id",
       "reason": "Tolerant fallback for tenant.id (the schema nests the tenant). The /auth/me schema has no top-level tenant_id."
+    },
+    {
+      "id": "src/dispatch/api.mjs GET /graphs/{}/frontier",
+      "kind": "read",
+      "field": "held",
+      "reason": "enforcer-dag HELD_WORK_RULES rule 5: the hosted frontier gains `held` ({node_id, key, why}) at G2, not yet in the pinned spec. The dispatcher reads it when present and otherwise derives a held gate from its decided run against data.proceed. Delete this entry when the spec is repinned after G2."
+    },
+    {
+      "id": "src/dispatch/api.mjs GET /graphs/{}/frontier #2",
+      "kind": "read",
+      "field": "held",
+      "reason": "enforcer-dag HELD_WORK_RULES rule 5: the hosted frontier gains `held` ({node_id, key, why}) at G2, not yet in the pinned spec. The dispatcher reads it when present and otherwise derives a held gate from its decided run against data.proceed. Delete this entry when the spec is repinned after G2."
     }
   ]
 }

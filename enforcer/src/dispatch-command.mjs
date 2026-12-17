@@ -10,7 +10,7 @@ import { BASE_URL_VAR, resolveConfig } from './config.mjs';
 import { TIER_MODEL } from './dispatch/model.mjs';
 import { answerInApp, configHome, dispatchDir, dispatchRoot, dispatchStates, graphwatch, isHosted, onServer, takesDecisions } from './dispatch/server.mjs';
 import { strandedReport, strandedLines, workerLogMtime } from './dispatch/stranded.mjs';
-import { answerCommand, needsYou as needsYouItems } from './dispatch/attention.mjs';
+import { answerCommand, heldGates, needsYou as needsYouItems } from './dispatch/attention.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // no model: without --model each node runs on its tier's model (TIER_MODEL) or its route's, never a forced sonnet
@@ -320,15 +320,18 @@ async function openReviewItems(base, graph, h) {
   }
 }
 
-/** The ids and keys on the graph's frontier (what can be worked or decided now), or null when it cannot be read. */
-async function frontierIds(base, graph, h) {
+/**
+ * The ids and keys on the graph's frontier (what can be worked or decided now), and the server's `held` list when it
+ * sends one; {ids: null, held: null} when the frontier cannot be read.
+ */
+async function frontierRead(base, graph, h) {
   try {
     const { API } = await import('./dispatch/api.mjs');
     const ready = await new API(base, { headers: async () => h, retries: 0 }).frontier(graph);
-    if (!Array.isArray(ready)) return null;
-    return new Set(ready.flatMap((n) => [n?.id, n?.node_id, n?.key].filter((x) => x != null)));
+    if (!Array.isArray(ready)) return { ids: null, held: null };
+    return { ids: new Set(ready.flatMap((n) => [n?.id, n?.node_id, n?.key].filter((x) => x != null))), held: Array.isArray(ready.held) ? ready.held : null };
   } catch {
-    return null;
+    return { ids: null, held: null };
   }
 }
 
@@ -358,14 +361,20 @@ export async function statusText(graph, env = process.env) {
   // Only a gate the server says can be decided now is offered: one on the frontier. A gate behind an undone node is
   // waiting, not open (a person decided Egg Bake's check-doneness before its bake had run). Without a readable frontier
   // the node's own prerequisite list decides, and a gate with neither is offered as before.
-  const frontier = await frontierIds(base, graph, h);
+  const { ids: frontier, held: serverHeld } = await frontierRead(base, graph, h);
   const byRef = new Map(nodes.flatMap((n) => [n.id, n.key].filter((x) => x != null).map((x) => [x, n])));
   const decidable = (n) => {
     if (frontier) return frontier.has(n.id) || frontier.has(n.key);
     const deps = n.depends_on || n.prerequisites || n.requires;
     return Array.isArray(deps) ? deps.every((d) => byRef.get(d?.id ?? d?.key ?? d)?.status === 'done') : true;
   };
-  const allGates = open.filter((n) => ['gate', 'release'].includes(n.type));
+  // A gate held by its decision is decided again by a person: the server's `held` list names it (Graph Watch Lite, the
+  // hosted service from G2), else its decided run shows a decision outside data.proceed.
+  const { API: RunsAPI } = await import('./dispatch/api.mjs');
+  const runsApi = new RunsAPI(base, { headers: async () => h, retries: 0 });
+  const heldList = await heldGates(open, { held: serverHeld, runsOf: (n) => runsApi.runs(graph, n.id ?? n.key) });
+  const held = heldList.map((x) => x.node);
+  const allGates = open.filter((n) => ['gate', 'release'].includes(n.type) && !held.includes(n));
   const gates = allGates.filter(decidable);
   const waiting = allGates.filter((n) => !gates.includes(n));
   // needs_review: a node held for a person (rejections_exhausted, landing_blocked), whose item the queue lists
@@ -375,7 +384,7 @@ export async function statusText(graph, env = process.env) {
   // a failed node the server will retry (its not_before is still ahead) is waiting on the clock, not on a person
   const retrying = retryingNodes(open);
   const retryKeys = new Set(retrying.map((r) => r.key));
-  const needsYou = open.filter((n) => gates.includes(n) || review.includes(n) || (n.status === 'failed' && !retryKeys.has(n.key)));
+  const needsYou = open.filter((n) => gates.includes(n) || held.includes(n) || review.includes(n) || (n.status === 'failed' && !retryKeys.has(n.key)));
   const mins = (n) => {
     const t = Date.parse(n.updated_at || n.started_at || '');
     return Number.isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 60000)) : '?';
@@ -396,7 +405,7 @@ export async function statusText(graph, env = process.env) {
   // how a person answers on this server: graphwatch pointed at it, or the app when it takes no decisions over its API
   const gw = graphwatch(server);
   let instead = null;
-  if ((review.length || gates.length) && !isHosted(server)) {
+  if ((review.length || gates.length || held.length) && !isHosted(server)) {
     const { API } = await import('./dispatch/api.mjs');
     const api = new API(base, { headers: async () => h, retries: 0 });
     if (!(await takesDecisions((m, p) => api.call(m, p), graph))) instead = answerInApp(server);
@@ -424,6 +433,15 @@ export async function statusText(graph, env = process.env) {
     else L.push(`    answer: ! ${gw} decide ${graph} ${n.key} ${options} --note "<why>"`);
   }
   if (!gates.length) L.push('  none');
+  if (heldList.length) {
+    L.push(`gates held by a decision (${heldList.length}): the work behind each waits until it is decided again`);
+    for (const { node: n, decision } of heldList) {
+      L.push(`  ${n.key}: ${n.title || ''}${decision ? ` (decided "${decision}")` : ''}`);
+      const options = Array.isArray(n.data?.options) && n.data.options.length ? n.data.options.join('|') : 'approve|reject';
+      if (instead) L.push(`    ${instead}`);
+      else L.push(`    answer: ! ${gw} decide ${graph} ${n.key} ${options} --note "<why>"`);
+    }
+  }
   if (waiting.length) L.push(`gates waiting on earlier nodes (${waiting.length}): ${waiting.map((n) => n.key).join(', ')}`);
   L.push(`last line: ${last(log) || '(dispatcher has not written anything yet)'}`);
   return L.join('\n') + '\n';

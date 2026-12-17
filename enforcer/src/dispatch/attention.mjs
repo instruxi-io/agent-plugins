@@ -25,7 +25,7 @@ export const DEFAULT_REVIEW_ACTIONS = ['approve', 'reject', 'override'];
 export const REVIEW_ACTIONS = {
   observation_review: ['keep', 'merge', 'discard'],
   contradiction: ['keep_a', 'keep_b', 'keep_both'],
-  verdict_rejected: ['accept', 'rejudge', 'approve'],
+  verdict_rejected: ['accept', 'rejudge', 'approve', 'reject'],
   verdict_unverified: ['accept', 'rejudge', 'approve', 'reject'],
   output_uncertain: ['dismiss'],
   verdict_pending: ['approve', 'reject'],
@@ -44,10 +44,96 @@ export function reviewActions(r) {
   return Object.hasOwn(REVIEW_ACTIONS, r?.kind) ? [...REVIEW_ACTIONS[r.kind]] : null;
 }
 
+/** Why a server says a person holds a gate (its `held` list, enforcer-dag held_why). */
+export const HELD_BY_DECISION = 'gate_held';
+
+/** A gate's data.proceed as enforcer-dag GateProceed reads it: a non-empty list of strings, each trimmed; else null (every decision proceeds). */
+export function gateProceed(data) {
+  const p = data?.proceed;
+  if (!Array.isArray(p) || !p.length || !p.every((s) => typeof s === 'string')) return null;
+  return p.map((s) => s.trim());
+}
+
+/** The decision a run wrote: data.decision, else its first evidence item's (Graph Watch Lite and the hosted service keep it there). */
+const runDecision = (r) => {
+  const ev = Array.isArray(r?.evidence) ? r.evidence[0] : null;
+  const d = r?.data?.decision ?? ev?.decision ?? ev?.data?.decision ?? ev?.content?.decision;
+  return d == null ? null : String(d).trim();
+};
+
+/**
+ * The run a gate stands on: its latest run that a decision wrote (data.decided true, or a decision recorded), latest
+ * epoch then highest attempt. Null when no decision was written.
+ */
+export function decidedRun(runs) {
+  const decided = (runs || []).filter((r) => r && (r.data?.decided === true || runDecision(r) != null));
+  decided.sort((a, b) => Number(b.epoch ?? 0) - Number(a.epoch ?? 0) || Number(b.attempt ?? 0) - Number(a.attempt ?? 0));
+  return decided[0] || null;
+}
+
+/**
+ * Whether a blocked gate is held by its decision, from its runs, for a server that sends no `held` list (the hosted
+ * service before G2): its decided run says proceed false, or decided something outside data.proceed.
+ */
+export function heldByRuns(n, runs) {
+  if (n?.type !== 'gate' || n.status !== 'blocked') return false;
+  const r = decidedRun(runs);
+  if (!r) return false;
+  if (r.data?.proceed === false) return true;
+  const proceed = gateProceed(n.data);
+  const d = runDecision(r);
+  return Boolean(proceed && d != null && !proceed.includes(d));
+}
+
+/**
+ * The gates a person holds by a decision that did not proceed: {node, decision}. `held` is the server's list
+ * ({node_id, key, why}; Graph Watch Lite, the hosted service from G2) and decides alone when it is an array. Without
+ * it a node that says so itself (why/held_why gate_held, not_runnable held) is held, and any other blocked gate is
+ * held when `runsOf(node)` (async, its runs) shows a decision outside data.proceed. A read that fails holds nothing.
+ */
+export async function heldGates(nodes, { held = null, runsOf = null } = {}) {
+  const out = [];
+  const gates = (nodes || []).filter((n) => n?.type === 'gate' && !['done', 'cancelled'].includes(n.status));
+  if (Array.isArray(held)) {
+    const named = new Set(held.filter((h) => h?.why === HELD_BY_DECISION).flatMap((h) => [h.node_id, h.key].filter((x) => x != null)));
+    for (const n of gates) if (named.has(n.id) || named.has(n.key)) out.push({ node: n, decision: null });
+  } else {
+    for (const n of gates) {
+      if (n.status !== 'blocked') continue;
+      if ([n.why, n.held_why].includes(HELD_BY_DECISION) || n.not_runnable === 'held') {
+        out.push({ node: n, decision: null });
+        continue;
+      }
+      if (typeof runsOf !== 'function') continue;
+      let runs;
+      try {
+        runs = await runsOf(n);
+      } catch {
+        continue;
+      }
+      if (heldByRuns(n, runs)) out.push({ node: n, decision: runDecision(decidedRun(runs)) });
+    }
+  }
+  return out;
+}
+
+/** The attention item for a held gate: a gate item (decided again with the same command), its own id so it rings once held. */
+export function heldGateItem({ node: n, decision }) {
+  const epoch = n.epoch ?? n.data?.epoch;
+  return {
+    kind: 'gate',
+    id: `gate:${n.key ?? n.id}${epoch != null ? `:${epoch}` : ''}:held`,
+    ref: String(n.key ?? n.id),
+    why: one(`held by its decision${decision ? ` "${decision}"` : ''}; decide again to let the work behind it go on`),
+    options: Array.isArray(n.data?.options) && n.data.options.length ? n.data.options.map(String) : null,
+    held: true,
+  };
+}
+
 /**
  * Everything that needs a person right now: open review items, plus gate nodes that are active with every
  * prerequisite done. `readyIds` (the frontier's ids) also marks a gate decidable when the node carries no
- * prerequisite list.
+ * prerequisite list. Held gates (heldGates) are added by the caller, which can read runs.
  */
 export function needsYou(nodes, reviewItems = [], readyIds = new Set()) {
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -88,11 +174,13 @@ export function newItems(seen, current) {
 /**
  * The command a person runs to answer an item, ready to paste after `!` in Claude Code. A gate's decision must be
  * one of its `data.options` when it declares them (the server refuses anything else); otherwise it is free text and
- * approve|reject are offered. A review item takes the actions its row lists, else its kind's (reviewActions); only an
+ * approve|reject are offered (a held gate is decided again the same way). Something else a person holds is found in
+ * the inbox. A review item takes the actions its row lists, else its kind's (reviewActions); only an
  * item with neither gets approve|reject|override.
  */
 export function answerCommand(item, graph = '<graph>', gw = 'graphwatch') {
   if (item.kind === 'gate') return `${gw} decide ${graph} ${item.ref} ${(item.options || ['approve', 'reject']).join('|')} --note "<why>"`;
+  if (item.kind === 'held') return `${gw} inbox ${graph}`;
   const actions = item.actions?.length ? item.actions : DEFAULT_REVIEW_ACTIONS;
   return `${gw} resolve ${graph} ${item.item ?? item.ref} ${actions.join('|')} --note "<why>"`;
 }
