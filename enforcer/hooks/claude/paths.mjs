@@ -7,6 +7,8 @@ const home = () => process.env.HOME || process.env.USERPROFILE || homedir();
 export const DOT = '.' + 'claude';
 export const LEGACY_PROJECT_CONFIG = join(DOT, 'graph.json');
 export const claudeSettingsPath = () => process.env.CLAUDE_SETTINGS_PATH || join(home(), DOT, 'settings.json');
+/** A project's Claude settings files in the order Claude Code applies them (project, then local, which wins). */
+export const projectSettingsPaths = (dir) => [join(dir, DOT, 'settings.json'), join(dir, DOT, 'settings.local.json')];
 export const pluginDataEnv = () => process.env.CLAUDE_PLUGIN_DATA;
 export const configDir = () => process.env.CLAUDE_CONFIG_DIR || join(home(), DOT);
 export const legacyStateDir = () => join(configDir(), 'enforcer-graph');

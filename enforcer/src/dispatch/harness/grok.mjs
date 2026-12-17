@@ -1,4 +1,6 @@
 // The Grok CLI worker: `grok -p` with Claude-shaped streaming output. No endpoint form (ROUTES.md section 4).
+// Grok exports no OTel to Enforcer, so the OTEL_RESOURCE_ATTRIBUTES workerEnv sets (../otel.mjs) names nothing there:
+// harmless, and ready if it ever does.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isObj } from '../util.mjs';

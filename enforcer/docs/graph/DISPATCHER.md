@@ -118,6 +118,21 @@ and, for each ready node, up to `--workers` at once:
   because the plugin's `.mcp.json` names the hosted address. Claude, Codex and Gemini workers export telemetry to the
   server in use or not at all (an exporter that is not Enforcer's is left alone). Gemini and Grok read their MCP server
   from their own settings, so their nodes are refused unless those name the server in use.
+- **Telemetry names its node.** Every worker launched for a node gets `OTEL_RESOURCE_ATTRIBUTES` with
+  `enforcer.graph_id`, `enforcer.node_key`, `enforcer.node_id` and, when the dispatcher holds the run at launch (a
+  merge lander), `enforcer.run_id`, so a person running several graphs or nodes at once sees each worker's OTel under
+  its own node (Graph Watch Lite and the hosted service read them as a declared link). An agent worker claims its own
+  run after it starts, so its resource has no `enforcer.run_id`: its records carry Claude Code's `session.id`, the
+  `--session-id` the dispatcher launched it with. Values are percent-encoded. The operator's own value is merged, not
+  replaced: the variable is on the environment allowlist, its entries stay (for example `gwlite.workspace=<id>`), and
+  any inherited `enforcer.*` run entry is replaced by the launch's own. A claude worker also gets the merged value in
+  its `--settings` env, because Claude Code applies its settings files' `env` over the process environment: the value
+  there merges the environment, `~/.claude/settings.json`, and the worktree's `.claude/settings.json` and
+  `.claude/settings.local.json`, in that order, under the launch's attributes. A claude worker whose telemetry is
+  switched off (another server's exporter) gets the off switch instead. Gemini reads the variable through its OTel
+  SDK's `env` resource detector; Codex documents no resource-attribute setting, so a codex worker's link is
+  unverified; Grok exports no OTel. The governor's receipts already name the run (`decision.run_id`) from
+  `GRAPH_RUN_ID` or the run file the graph hooks keep per session. The code is `src/dispatch/otel.mjs`.
   - State is `<config home>/dispatch/<graph>` for the hosted service and `<graph>@<host>-<port>` for any other, so the
     same graph id on two servers never shares a stop file, log or pid file. `enforcer dispatch status` without a graph
     lists the dispatchers of every server; the other commands are about the server in use.
@@ -344,7 +359,7 @@ Claude Code prefers a stored `/mcp` OAuth sign-in for the plugin's MCP server ov
 
 - The agent key stays in the dispatcher. When `ENFORCER_WORKER_AGENT_ID` is set, each worker gets a minted one-day token (scopes `graph:read`, `graph:write`) as `GRAPH_API_KEY` and `ENFORCER_API_KEY`, and in its MCP config. When it is not set, the agent key is the only credential there is and is passed to workers as before: the trust boundary is that a worker, its Bash tool and any test it runs can print it. Set the variable to avoid that.
 - On start the dispatcher removes every stale `mcp-*.json` and `codex-*/` (a codex worker's CODEX_HOME), redacts every existing `logs/*.jsonl`, and sets the state dir to 0700 and `pids.json` to 0600. Redaction also removes any bare `ag_` or `env3_` token.
-- A worker's environment is an explicit list: `PATH`, `HOME`, `LANG`, `TERM`, `TMPDIR`, `SHELL`, `USER`, `LOGNAME`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, the plugin and graph variables, and `GH_TOKEN` only from `ENFORCER_WORKER_GH_TOKEN`. No `CLAUDE_*` or `LC_*` prefix passes.
+- A worker's environment is an explicit list: `PATH`, `HOME`, `LANG`, `TERM`, `TMPDIR`, `SHELL`, `USER`, `LOGNAME`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `OTEL_RESOURCE_ATTRIBUTES` (merged with the launch's own, see "Telemetry names its node"), the plugin and graph variables, and `GH_TOKEN` only from `ENFORCER_WORKER_GH_TOKEN`. No `CLAUDE_*` or `LC_*` prefix passes.
 - A worker keeps the operator's `HOME`, so `gh`, `git` and `ssh` credentials there are reachable. A per-worker `HOME` was considered and not done: copying Claude's single-use refresh token into another `HOME` would sign the operator out.
 
 A worker token that cannot be minted (`ENFORCER_WORKER_AGENT_ID` set) fails closed: the dispatcher logs `worker token mint failed: <status>`, does not launch the worker and retries on the next pass; it never falls back to the agent key. Minted tokens are deleted when the worker exits.

@@ -11,6 +11,7 @@ import { homeUrl } from '../credentials.mjs';
 import { PROFILE_NAME } from '../../lib/governor/profiles/headless-worker.mjs';
 import { ADAPTERS, HARNESSES, adapterFor } from './harness/index.mjs';
 import { PLUGIN_DIR, pluginDirs, knowsModel } from './harness/common.mjs';
+import { mergeResourceAttributes, runAttributes } from './otel.mjs';
 
 export { PLUGIN_DIR, LAND_PR, pluginNameOf, pluginDirs, routeToken } from './harness/common.mjs';
 export {
@@ -75,6 +76,8 @@ export const ENV_ALLOW = [
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
+  // OTel resource attributes (no secret: they are sent on every record); workerEnv rewrites it with the launch's own (./otel.mjs)
+  'OTEL_RESOURCE_ATTRIBUTES',
 ];
 export const ENV_ALLOW_PREFIX = [];
 /** The owner's default for whether dispatched workers run with the worker rules on: decisioning is off unless configured. The one place to change it. */
@@ -103,7 +106,9 @@ export function endpointEnv(out, route, env = process.env) {
 
 /** The worker environment: the allowlist, the run's worker-scoped token (as GRAPH_API_KEY), if the operator
  *  provides one, a repo-scoped GH_TOKEN (ENFORCER_WORKER_GH_TOKEN), and, for a route with an endpoint, that
- *  endpoint's variables (endpointEnv; the token from the route's token_env, read in `routeEnv` or `env`). Nothing else. */
+ *  endpoint's variables (endpointEnv; the token from the route's token_env, read in `routeEnv` or `env`). Nothing else.
+ *  For a launch for `node` ({id, key}), OTEL_RESOURCE_ATTRIBUTES carries enforcer.graph_id, node_key, node_id and, when
+ *  known, run_id, merged with the operator's own value (./otel.mjs). */
 export function workerEnv(
   graphId,
   env = process.env,
@@ -111,6 +116,7 @@ export function workerEnv(
     token = null,
     release = false,
     runId = null,
+    node = null,
     workerRules = DEFAULT_WORKER_RULES,
     context = 'on',
     baseUrl = null,
@@ -167,6 +173,11 @@ export function workerEnv(
     if (governorHome) out.GOVERNOR_HOME = governorHome;
   }
   if (env.ENFORCER_WORKER_GH_TOKEN) out.GH_TOKEN = env.ENFORCER_WORKER_GH_TOKEN;
+  // Telemetry names the graph, node and run (./otel.mjs): every harness gets the variable; claude also gets it in its
+  // --settings (harness/claude.mjs plan), because a settings file's env wins over the process environment.
+  const attrs = mergeResourceAttributes([env.OTEL_RESOURCE_ATTRIBUTES], runAttributes({ graphId, node, runId }));
+  if (attrs) out.OTEL_RESOURCE_ATTRIBUTES = attrs;
+  else delete out.OTEL_RESOURCE_ATTRIBUTES;
   // A route with an endpoint: that harness's base URL, token and model variables, and the operator's provider credentials dropped.
   if (route?.endpoint) endpointEnv(out, route, routeEnv || env);
   return out;

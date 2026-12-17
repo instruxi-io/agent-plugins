@@ -1,4 +1,7 @@
 // The Gemini CLI worker: `gemini -p -o stream-json` with yolo approvals. No endpoint form (ROUTES.md section 4).
+// The resource attributes naming the graph, node and run (../otel.mjs) come as OTEL_RESOURCE_ATTRIBUTES in its
+// environment (workerEnv). Gemini does not document the variable, but the exporter gemini-telemetry.mjs sets up runs
+// the OTel Node SDK with OTEL_NODE_RESOURCE_DETECTORS=env,host,os, and the `env` detector is the one that reads it.
 import { isObj } from '../util.mjs';
 import { nonClaudeGitRules } from '../git-guard.mjs';
 import { exportsElsewhere, harnessServerProblem } from '../server.mjs';
