@@ -211,7 +211,22 @@ test('worker telemetry goes to the server in use or nowhere, and a third party c
   put('.codex/config.toml', `[otel]\nexporter = { otlp-http = { endpoint = "${ours(HOSTED)}/v1/logs", protocol = "binary" } }\n`);
   const args = { baseUrl: LOCAL, mcpUrl: `${LOCAL}/mcp` };
   const settings = (a) => JSON.parse(a[a.indexOf('--settings') + 1]);
+  // claude: pointed at the server in use for this worker only, credential from the helper (nothing secret in argv)
+  const userSettings = readFileSync(join(home, DOT, 'settings.json'), 'utf8');
+  const argv = launch.launchCmd('p', 'sonnet', args, 'n1', planOf('claude', args));
+  const redirected = settings(argv);
+  assert.equal(redirected.env.CLAUDE_CODE_ENABLE_TELEMETRY, '1');
+  assert.equal(redirected.env.OTEL_EXPORTER_OTLP_ENDPOINT, ours(LOCAL));
+  assert.equal(redirected.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT, `${ours(LOCAL)}/v1/logs`);
+  assert.equal(redirected.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, `${ours(LOCAL)}/v1/metrics`);
+  assert.equal(redirected.env.OTEL_EXPORTER_OTLP_HEADERS, '', "the operator's static headers are not sent to another server");
+  assert.match(redirected.otelHeadersHelper, /enforcer-headers\.mjs" --otel$/);
+  assert.ok(!argv.join(' ').includes(KEY) && !argv.join(' ').includes(SAVED), 'no credential in argv');
+  assert.equal(readFileSync(join(home, DOT, 'settings.json'), 'utf8'), userSettings, "the operator's settings file is untouched");
+  // an operator who turned telemetry off keeps it off
+  put(GOVERNOR, { telemetryOn: false });
   assert.equal(settings(launch.launchCmd('p', 'sonnet', args, 'n1', planOf('claude', args))).env.CLAUDE_CODE_ENABLE_TELEMETRY, '0');
+  rmSync(join(home, GOVERNOR));
   assert.ok(launch.launchCmd('p', null, args, 'n1', { ...planOf('codex', args), harness: 'codex' }).includes('otel.exporter="none"'));
   assert.deepEqual(launch.adapterFor('gemini').prepare(planOf('gemini', args)).env, { GEMINI_TELEMETRY_ENABLED: 'false' });
 
@@ -220,6 +235,17 @@ test('worker telemetry goes to the server in use or nowhere, and a third party c
   assert.equal(settings(launch.launchCmd('p', 'sonnet', hosted, 'n1', planOf('claude', hosted))).env, undefined);
   assert.ok(!launch.launchCmd('p', null, hosted, 'n1', { ...planOf('codex', hosted), harness: 'codex' }).includes('otel.exporter="none"'));
   assert.deepEqual(planOf('gemini', hosted), {});
+});
+
+test("a redirected worker's OTel helper prints the key of the server its exporter names, and no other", () => {
+  machine();
+  const helper = join(ROOT, 'bin', 'enforcer-headers.mjs');
+  const run = (env) => JSON.parse(spawnSync(process.execPath, [helper, '--otel'], { env: { ...process.env, ...env }, encoding: 'utf8' }).stdout);
+  const otlp = `${LOCAL}/api/v1/governance/otlp`;
+  // the worker's environment: the dispatch server, its key, and the exporter --settings points at it
+  assert.deepEqual(run({ ...local, OTEL_EXPORTER_OTLP_ENDPOINT: otlp }), { 'X-API-Key': KEY });
+  // an exporter that names another server never gets the local key
+  assert.notDeepEqual(run({ ...local, OTEL_EXPORTER_OTLP_ENDPOINT: `${HOSTED}/api/v1/governance/otlp` }), { 'X-API-Key': KEY });
 });
 
 test('codex: the MCP address is the server in use, and ENFORCER_MCP_URL only when it is on that server', () => {

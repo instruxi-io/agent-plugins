@@ -163,7 +163,13 @@ test("a server named by base URL and key does all the work, and the saved sign-i
     STEPS.map((s) => [s, null]),
     r.log,
   );
-  for (const w of r.workers) assert.deepEqual([w.mcp, w.base, w.exported], [`${other.url}/mcp`, other.url, null]);
+  // the operator exports to the saved sign-in's server; each worker exports to the one it works on, on that one's key
+  for (const w of r.workers) assert.deepEqual([w.mcp, w.base, w.exported], [`${other.url}/mcp`, other.url, `${other.url}/api/v1/governance/otlp/v1/logs`]);
+  assert.equal(
+    JSON.parse(readFileSync(join(home, DOT, 'settings.json'), 'utf8')).env.OTEL_EXPORTER_OTLP_ENDPOINT,
+    `${usual.url}/api/v1/governance/otlp`,
+    "the operator's settings are untouched",
+  );
   assert.deepEqual(usual.requests, [], 'nothing reached the server of the saved sign-in');
   if (other.requests) assert.deepEqual([...new Set(other.requests.map((q) => q.credential))], [other.key], 'one key, its own, reached the other');
   assert.match(r.status, /gates open \(1\)/);

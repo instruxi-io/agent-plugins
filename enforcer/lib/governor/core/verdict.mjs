@@ -99,6 +99,8 @@ export class Verdict {
     spentUsd = undefined,
     runId = undefined,
     graphId = undefined,
+    nodeKey = undefined,
+    nodeId = undefined,
     compliance = {},
   } = {}) {
     // A tenant-policy verdict was decided by the tenant's policy, not the local
@@ -151,6 +153,10 @@ export class Verdict {
       policy_id: fit('policy_id', ruleset?.id),
       policy_version: fit('policy_version', ruleset?.version),
       retention_class: fit('retention_class', c.retention_class),
+      // The graph node the run works (its key and id), last for the same reason; absent outside a dispatched worker.
+      // The shipper labels each record with these (ship.mjs), so a server links the receipt to its node.
+      node_key: nodeKey || undefined,
+      node_id: nodeId || undefined,
     };
   }
 

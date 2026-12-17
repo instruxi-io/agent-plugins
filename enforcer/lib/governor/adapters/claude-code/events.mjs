@@ -134,6 +134,32 @@ export function subagentTranscript(ev) {
 export const billing = () => (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN ? 'api' : 'plan');
 
 /**
+ * The graph and node a dispatched worker was launched for: GRAPH_ID, and the enforcer.node_key and enforcer.node_id
+ * entries of OTEL_RESOURCE_ATTRIBUTES the dispatcher sets on it (src/dispatch/otel.mjs; values percent-encoded). They ride on the
+ * receipt (graph_id, node_key, node_id) and label its OTLP record. Nulls outside a dispatched worker.
+ */
+export function launchNode(env = process.env) {
+  const attrs = {};
+  for (const part of String(env.OTEL_RESOURCE_ATTRIBUTES || '').split(',')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const k = part.slice(0, i).trim();
+    if (!k.startsWith('enforcer.')) continue;
+    try {
+      attrs[k] = decodeURIComponent(part.slice(i + 1).trim());
+    } catch {
+      attrs[k] = part.slice(i + 1).trim();
+    }
+  }
+  return {
+    // GRAPH_ID only: it also says this session is a graph worker (core/capability.mjs), which an attribute must not
+    graphId: env.GRAPH_ID || null,
+    nodeKey: attrs['enforcer.node_key'] || null,
+    nodeId: attrs['enforcer.node_id'] || null,
+  };
+}
+
+/**
  * A PreToolUse payload as the core's event (core/governor.mjs before()).
  * The match text is built from Claude's own name and input, exactly as it
  * always was, so every pattern sees the same characters it saw before.
@@ -154,7 +180,7 @@ export function toolEvent(ev) {
     transcript: ev.transcript_path,
     subagent: ev.agent_id ? { id: String(ev.agent_id), transcript: subagentTranscript(ev) } : undefined,
     // For the graph-worker rules (core/worker.mjs) and the decision record.
-    worker: { ...workerContext(ev), graphId: process.env.GRAPH_ID || null },
+    worker: { ...workerContext(ev), ...launchNode() },
     runId: runIdOf(ev),
   };
 }

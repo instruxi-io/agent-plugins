@@ -6,6 +6,7 @@ import { baseUrl, boundCredentials, enforcerKey, graphEnvKey, readCredentials } 
 import { envBaseUrl } from '../../config.mjs';
 import { DEFAULT_BASE } from './version-check.mjs';
 import { LEGACY_PROJECT_CONFIG } from '../../../hooks/claude/paths.mjs';
+import { messageUsd, rateFor } from '../../../lib/governor/core/policy.mjs';
 
 export const GRAPH_TOOL_PREFIXES = ['mcp__plugin_enforcer_enforcer__graph_', 'mcp__enforcer__graph_', 'mcp__enforcer-graph__graph_'];
 export const isGraphTool = (n) => GRAPH_TOOL_PREFIXES.some((p) => String(n || '').startsWith(p));
@@ -131,20 +132,31 @@ export function actorTranscript(inp) {
   return tp;
 }
 
-/** Tokens, model and tool calls in a transcript since an ISO time; null when nothing found. */
-export function transcriptUsage(path, since) {
+/**
+ * Whether this process's model calls have a list price: not on a self-hosted endpoint (ANTHROPIC_BASE_URL naming
+ * another host than Anthropic's), whose tokens are not a provider bill (docs/graph/ROUTES.md section 2).
+ */
+export function priced(env = process.env) {
+  const u = env.ANTHROPIC_BASE_URL;
+  if (!u) return true;
+  const h = hostOf(u);
+  return h === 'anthropic.com' || h.endsWith('.anthropic.com');
+}
+
+/**
+ * Tokens, model, turns (`messages`: each model response once) and tool calls in a transcript since an ISO time, and
+ * `cost_usd`, each message priced at list prices at the model that answered it (null where there is no price, see
+ * priced()); null when nothing found.
+ */
+export function transcriptUsage(path, since, env = process.env) {
   if (!path) return null;
-  const seen = new Set(),
-    tools = new Set();
-  const tot = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
-  let chars = 0,
-    model = null,
-    text;
+  let text;
   try {
     text = readFileSync(path, 'utf8');
   } catch {
     return null;
   }
+  const tally = new UsageTally();
   for (const line of text.split('\n')) {
     let rec;
     try {
@@ -153,33 +165,64 @@ export function transcriptUsage(path, since) {
       continue;
     }
     if (!isObj(rec) || rec.type !== 'assistant' || (since && (rec.timestamp || '') < since)) continue;
-    const msg = rec.message || {};
+    tally.add(rec.message);
+  }
+  return tally.result(priced(env));
+}
+
+/**
+ * A run's usage, one assistant message at a time: what transcriptUsage reads from a Claude Code transcript, and what
+ * the dispatcher reads from a worker's stream-json output (src/dispatch/live-usage.mjs), so the two count the same way.
+ * Claude Code writes one line per content block, each carrying its message's id and usage: a message counts once (its
+ * first line), its text, thinking and tool input on every line. Output tokens on those lines are often a streaming
+ * placeholder, so the output is estimated from the characters written (about four a token) when that is more.
+ */
+export class UsageTally {
+  constructor() {
+    this.seen = new Set();
+    this.tools = new Set();
+    this.tot = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
+    this.chars = 0;
+    this.usd = 0;
+    this.model = null;
+  }
+
+  /** One assistant message (a line's `message`). */
+  add(msg) {
+    if (!isObj(msg)) return;
     for (const b of Array.isArray(msg.content) ? msg.content : []) {
       if (!isObj(b)) continue;
       if (b.type === 'tool_use' && b.id) {
-        if (!tools.has(b.id)) chars += JSON.stringify(b.input || {}).length;
-        tools.add(b.id);
-      } else if (b.type === 'text' || b.type === 'thinking') chars += (b.text || b.thinking || '').length;
+        if (!this.tools.has(b.id)) this.chars += JSON.stringify(b.input || {}).length;
+        this.tools.add(b.id);
+      } else if (b.type === 'text' || b.type === 'thinking') this.chars += (b.text || b.thinking || '').length;
     }
     const u = msg.usage;
-    if (!msg.id || seen.has(msg.id) || !isObj(u)) continue;
-    seen.add(msg.id);
-    model = msg.model || model;
-    for (const k of Object.keys(tot)) tot[k] += Math.trunc(Number(u[k]) || 0);
+    if (!msg.id || this.seen.has(msg.id) || !isObj(u)) return;
+    this.seen.add(msg.id);
+    this.model = msg.model || this.model;
+    this.usd += messageUsd(u, msg.model || this.model || '');
+    for (const k of Object.keys(this.tot)) this.tot[k] += Math.trunc(Number(u[k]) || 0);
   }
-  if (!seen.size) return null;
-  const recorded = tot.output_tokens;
-  delete tot.output_tokens;
-  const est = Math.max(recorded, Math.floor(chars / 4));
-  return {
-    model,
-    messages: seen.size,
-    tool_uses: tools.size,
-    ...tot,
-    output_tokens_recorded: recorded,
-    output_tokens_est: est,
-    total_tokens: Object.values(tot).reduce((a, b) => a + b, 0) + est,
-  };
+
+  /** The totals, or null before the first message. `cost_usd` is null when `withPrice` is false (no list price: priced()). */
+  result(withPrice = priced()) {
+    if (!this.seen.size) return null;
+    const { output_tokens: recorded, ...tot } = this.tot;
+    const est = Math.max(recorded, Math.floor(this.chars / 4));
+    // the estimated output beyond what was recorded, at the output rate of the model answering last
+    const usd = this.usd + ((est - recorded) * rateFor(this.model || '').out) / 1e6;
+    return {
+      model: this.model,
+      messages: this.seen.size,
+      tool_uses: this.tools.size,
+      ...tot,
+      output_tokens_recorded: recorded,
+      output_tokens_est: est,
+      total_tokens: Object.values(tot).reduce((a, b) => a + b, 0) + est,
+      cost_usd: withPrice ? Math.round(usd * 1e6) / 1e6 : null,
+    };
+  }
 }
 
 export function typedUsage(u) {
@@ -188,6 +231,10 @@ export function typedUsage(u) {
   for (const k of ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens']) out[k] = Math.trunc(Number(u[k]) || 0);
   out.output_tokens = Math.trunc(Number(u.output_tokens_est) || Number(u.output_tokens_recorded) || 0);
   if (u.model) out.model = u.model;
+  // The run's caps (graph node_caps) are held against these two: turns so far and dollars so far, running totals.
+  const turns = Math.trunc(Number(u.messages));
+  if (Number.isFinite(turns) && turns > 0) out.turns = turns;
+  if (typeof u.cost_usd === 'number' && Number.isFinite(u.cost_usd) && u.cost_usd >= 0) out.cost_usd = u.cost_usd;
   out.source = out.output_tokens !== Math.trunc(Number(u.output_tokens_recorded) || 0) ? 'estimated' : 'reported';
   return out;
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { workerEnv, launchCmd, adapterFor } from '../../src/dispatch/launch.mjs';
@@ -101,4 +101,49 @@ test('a claude worker whose telemetry is switched off gets the off switch, not t
   const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
   assert.equal(settings.env.CLAUDE_CODE_ENABLE_TELEMETRY, '0');
   assert.equal(settings.env.OTEL_RESOURCE_ATTRIBUTES, undefined);
+});
+
+test('a claude worker dispatched against another server exports there, with the attributes, for that worker only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'otel-redirect-'));
+  const user = join(dir, 'user-settings.json');
+  // the operator exports to the hosted service, with a static header that must not travel
+  const operator = { env: { CLAUDE_CODE_ENABLE_TELEMETRY: '1', OTEL_EXPORTER_OTLP_ENDPOINT: 'https://api.instruxi.dev/api/v1/governance/otlp' } };
+  writeFileSync(user, JSON.stringify(operator));
+  const keep = {
+    CLAUDE_SETTINGS_PATH: process.env.CLAUDE_SETTINGS_PATH,
+    ENFORCER_CONFIG_HOME: process.env.ENFORCER_CONFIG_HOME,
+    GOVERNOR_HOME: process.env.GOVERNOR_HOME,
+  };
+  process.env.CLAUDE_SETTINGS_PATH = user;
+  process.env.ENFORCER_CONFIG_HOME = join(dir, 'cfg');
+  delete process.env.GOVERNOR_HOME;
+  try {
+    const LITE = 'http://127.0.0.1:8787';
+    const args = { baseUrl: LITE, mcpUrl: `${LITE}/mcp` };
+    const plan = adapterFor('claude').plan({ state: dir, key: 'k', args, otel: runAttributes({ graphId: 'g-1', node }), cwd: join(dir, 'wt') });
+    assert.equal(plan.telemetryEndpoint, `${LITE}/api/v1/governance/otlp`);
+    const argv = launchCmd('p', 'sonnet', args, 'k', plan);
+    const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
+    assert.equal(settings.env.OTEL_EXPORTER_OTLP_ENDPOINT, `${LITE}/api/v1/governance/otlp`);
+    assert.equal(settings.env.CLAUDE_CODE_ENABLE_TELEMETRY, '1');
+    assert.equal(settings.env.OTEL_TRACES_EXPORTER, 'none');
+    assert.equal(settings.env.OTEL_LOG_USER_PROMPTS, '0');
+    assert.deepEqual(
+      ['enforcer.graph_id', 'enforcer.node_key', 'enforcer.node_id'].map((k) => attrsOf(settings.env.OTEL_RESOURCE_ATTRIBUTES)[k]),
+      ['g-1', 'build.api', 'n-1'],
+    );
+    assert.match(settings.otelHeadersHelper, /^node ".*\/bin\/enforcer-headers\.mjs" --otel$/);
+    // the operator's own file is as it was
+    assert.deepEqual(JSON.parse(readFileSync(user, 'utf8')), operator);
+    // the worker's environment carries the key the helper prints (never --settings, never a file)
+    const env = workerEnv('g-1', { PATH: '/bin' }, { node, token: 'lite-key', baseUrl: LITE });
+    assert.equal(env.ENFORCER_API_KEY, 'lite-key');
+    assert.equal(env.ENFORCER_BASE_URL, LITE);
+    assert.ok(!argv.join(' ').includes('lite-key'));
+  } finally {
+    for (const [k, v] of Object.entries(keep)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

@@ -104,9 +104,9 @@ test('mapping: a stream with no usage is null (not reported), never zeros', () =
   assert.equal(codexRunUsage(summarize('/nonexistent/x.jsonl', 'codex'), { model: 'm' }), null);
 });
 
-test('only codex opts in to usageAfterExit; claude reports through its hooks', () => {
-  assert.equal(typeof ADAPTERS.codex.usageAfterExit, 'function');
-  for (const h of ['claude', 'gemini', 'grok']) assert.equal(ADAPTERS[h].usageAfterExit, undefined, h);
+test('codex and claude opt in to usageAfterExit (claude for the turns after its report); gemini and grok do not', () => {
+  for (const h of ['codex', 'claude']) assert.equal(typeof ADAPTERS[h].usageAfterExit, 'function', h);
+  for (const h of ['gemini', 'grok']) assert.equal(ADAPTERS[h].usageAfterExit, undefined, h);
 });
 
 test('usageRouteMissing: 405, or a 404 that is not graph/node/run_not_found', () => {
@@ -163,7 +163,7 @@ test('recordUsage: posts the run usage once, on the run from the stream, with th
   const body = await d.recordUsage(worker(), api);
   assert.deepEqual(api.posts, [{ g: 'g', n: 'id-k', r: RUN, body: EXPECTED }]);
   assert.deepEqual(body, EXPECTED);
-  assert.deepEqual(lines, [`usage k: recorded run=${RUN} input=3000 cache_read=12000 cache_creation=0 output=500 turns=3`]);
+  assert.deepEqual(lines, [`usage k: recorded run=${RUN} input=3000 cache_read=12000 cache_creation=0 output=500 turns=3 cost_usd=-`]);
   assert.equal(api.completed.length, 0);
 });
 
@@ -229,14 +229,13 @@ test('recordUsage: any other error is logged each time and never fails the node 
   }
 });
 
-test('recordUsage: a claude worker is untouched (no post, no line)', async () => {
+test('recordUsage: a claude worker without a claim in its stream posts nothing', async () => {
   const api = new FakeAPI();
   const lines = [];
   const d = dispatcher(api, lines);
   assert.equal(await d.recordUsage(worker({ harness: 'claude', logPath: FIX('dispatch/grok-ok.json') }), api), null);
-  assert.equal(await d.recordUsage(worker({ harness: undefined }), api), null);
   assert.equal(api.posts.length, 0);
-  assert.deepEqual(lines, []);
+  assert.deepEqual(lines, ['usage k: skipped: no run id in the stream']);
 });
 
 // ---- launch: posted after exit, on the minted worker credential, before that credential is revoked

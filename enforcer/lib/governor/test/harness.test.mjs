@@ -64,7 +64,7 @@ ok('they are the LAST keys (before the hash), so every earlier field keeps its p
     // come last, so it must not appear anywhere before these two.
     // The decision record (2.9) came after spent_usd, and is always last.
     // The compliance fields (049) came after it, and go after the decision record.
-    const LATER = ['graph_id', 'data_classification', 'purpose', 'legal_basis', 'policy_id', 'policy_version', 'retention_class'];
+    const LATER = ['graph_id', 'data_classification', 'purpose', 'legal_basis', 'policy_id', 'policy_version', 'retention_class', 'node_key', 'node_id'];
     let keys = Object.keys(r).filter((k) => k !== 'hash' && k !== 'hv');
     while (LATER.includes(keys.at(-1))) keys = keys.slice(0, -1);
     if (keys.at(-1) === 'decision') keys = keys.slice(0, -1);

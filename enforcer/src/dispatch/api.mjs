@@ -136,6 +136,15 @@ export class API {
     const d = await this.call('POST', `/graphs/${g}/nodes/${n}/runs/${r}/heartbeat`, {}); // api-used: reads state,data.state; headers X-Graph-Client
     return { ...d, state: d.state ?? d.data?.state };
   }
+  /**
+   * A heartbeat that carries the run's usage so far (a RUNNING total that overwrites the last one): the graph stores it,
+   * holds it against the graph's node_caps and answers `over_cap` in the same reply once a cap is passed. Sent for an
+   * agent worker only when its stream shows a new turn (live-usage.mjs), so it never keeps a stalled worker's lease.
+   */
+  async heartbeatUsage(g, n, r, usage) {
+    const d = await this.call('POST', `/graphs/${g}/nodes/${n}/runs/${r}/heartbeat`, { usage }); // api-used: sends usage; reads data.state; headers X-Graph-Client
+    return { ...d, state: d.state ?? d.data?.state };
+  }
   // api-used: sends status,evidence,data,error,pr
   complete(g, n, r, body) {
     return this.call('POST', `/graphs/${g}/nodes/${n}/runs/${r}/complete`, body);
@@ -165,7 +174,7 @@ export class API {
    * graph allows it to the run's claimant while it runs or within a window after it ends. An older server has no
    * such route: 405, or a 404 that is not graph/node/run_not_found (usageRouteMissing).
    */
-  // api-used: sends model,input_tokens,output_tokens,cache_read_input_tokens,cache_creation_input_tokens,turns,source
+  // api-used: sends model,input_tokens,output_tokens,cache_read_input_tokens,cache_creation_input_tokens,turns,cost_usd,source
   recordUsage(g, n, r, body) {
     return this.call('POST', `/graphs/${g}/nodes/${n}/runs/${r}/usage`, body);
   }
