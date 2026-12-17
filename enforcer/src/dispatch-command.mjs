@@ -305,6 +305,18 @@ async function openReviewItems(base, graph, h) {
   }
 }
 
+/** The ids and keys on the graph's frontier (what can be worked or decided now), or null when it cannot be read. */
+async function frontierIds(base, graph, h) {
+  try {
+    const { API } = await import('./dispatch/api.mjs');
+    const ready = await new API(base, { headers: async () => h, retries: 0 }).frontier(graph);
+    if (!Array.isArray(ready)) return null;
+    return new Set(ready.flatMap((n) => [n?.id, n?.node_id, n?.key].filter((x) => x != null)));
+  } catch {
+    return null;
+  }
+}
+
 /** Plain-language status. Returns the text. */
 export async function statusText(graph, env = process.env) {
   const dir = stateDir(graph, env);
@@ -328,7 +340,19 @@ export async function statusText(graph, env = process.env) {
   // a lapsed node is listed as stranded below, never as a worker: its timer counts from the claim, not from a heartbeat
   const workers = open.filter((n) => n.status === 'running' && !strandedKeys.has(n.key));
   const landing = open.filter((n) => blockedKeys.has(n.key));
-  const gates = open.filter((n) => ['gate', 'release'].includes(n.type));
+  // Only a gate the server says can be decided now is offered: one on the frontier. A gate behind an undone node is
+  // waiting, not open (a person decided Egg Bake's check-doneness before its bake had run). Without a readable frontier
+  // the node's own prerequisite list decides, and a gate with neither is offered as before.
+  const frontier = await frontierIds(base, graph, h);
+  const byRef = new Map(nodes.flatMap((n) => [n.id, n.key].filter((x) => x != null).map((x) => [x, n])));
+  const decidable = (n) => {
+    if (frontier) return frontier.has(n.id) || frontier.has(n.key);
+    const deps = n.depends_on || n.prerequisites || n.requires;
+    return Array.isArray(deps) ? deps.every((d) => byRef.get(d?.id ?? d?.key ?? d)?.status === 'done') : true;
+  };
+  const allGates = open.filter((n) => ['gate', 'release'].includes(n.type));
+  const gates = allGates.filter(decidable);
+  const waiting = allGates.filter((n) => !gates.includes(n));
   // needs_review: a node held for a person (rejections_exhausted, landing_blocked), whose item the queue lists
   const review = open.filter(
     (n) => n.status === 'verifying' || n.status === 'needs_review' || ['rejected', 'escalated'].includes(n.verdict?.state || n.verification?.state),
@@ -381,6 +405,7 @@ export async function statusText(graph, env = process.env) {
     else L.push(`    answer: ! ${gw} decide ${graph} ${n.key} ${options} --note "<why>"`);
   }
   if (!gates.length) L.push('  none');
+  if (waiting.length) L.push(`gates waiting on earlier nodes (${waiting.length}): ${waiting.map((n) => n.key).join(', ')}`);
   L.push(`last line: ${last(log) || '(dispatcher has not written anything yet)'}`);
   return L.join('\n') + '\n';
 }

@@ -32,6 +32,8 @@ const nodes = [
 ];
 // the open review queue; null = the stub has no review route (404), as before
 let reviewItems = null;
+// the frontier (node keys); null = the stub has no frontier route (404), as before
+let frontier = null;
 const srv = http.createServer((req, res) => {
   const send = (c, b) => {
     res.writeHead(c, { 'content-type': 'application/json' });
@@ -40,6 +42,7 @@ const srv = http.createServer((req, res) => {
   if (req.headers['x-api-key'] !== 'good') return send(401, {});
   if (req.url.startsWith('/graphs/g1/nodes')) return send(200, { data: nodes, meta: { total: nodes.length } });
   if (reviewItems && req.url.startsWith('/graphs/g1/review')) return send(200, { data: reviewItems });
+  if (frontier && req.url.startsWith('/graphs/g1/frontier')) return send(200, { data: nodes.filter((n) => frontier.includes(n.key)) });
   send(404, {});
 });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -80,6 +83,40 @@ await t('status prints workers, nodes, review items, gates and the last line', a
   assert.match(r.out, /^last line: dispatching g1 with 3 workers/m);
   assert.doesNotMatch(r.out, /failed/);
   console.log(r.out.trimEnd().replace(/^/gm, '    '));
+});
+await t('status offers only a gate the server says can be decided now: not one behind an undone node', async () => {
+  // Egg Bake: check-doneness waits on bake; the frontier holds bake, not the gate
+  nodes.push({ id: 'n-bake', key: 'bake', status: 'ready', type: 'task' });
+  nodes.push({ id: 'n-check', key: 'check-doneness', status: 'active', type: 'gate', title: 'Check if fully cooked', depends_on: ['n-bake'] });
+  try {
+    frontier = ['c', 'd', 'g', 'bake'];
+    let r = await run(['status', 'g1']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /^gates open \(1\):\n  g: Human smoke test\n/m);
+    assert.doesNotMatch(r.out, /decide g1 check-doneness/);
+    assert.match(r.out, /^gates waiting on earlier nodes \(1\): check-doneness$/m);
+    assert.match(r.out, /^nodes: 1 done, 7 open, 1 landing blocked, 2 needs you/m);
+    // bake done: the server puts the gate on the frontier, and it is offered
+    nodes.find((n) => n.key === 'bake').status = 'done';
+    frontier = ['c', 'd', 'g', 'check-doneness'];
+    r = await run(['status', 'g1']);
+    assert.match(r.out, /^gates open \(2\):/m);
+    assert.match(r.out, /^    answer: ! graphwatch decide g1 check-doneness approve\|reject --note "<why>"$/m);
+    assert.doesNotMatch(r.out, /gates waiting/);
+    assert.match(r.out, /^nodes: 2 done, 6 open, 1 landing blocked, 3 needs you/m);
+    // no frontier route: the gate's own prerequisite list decides
+    frontier = null;
+    nodes.find((n) => n.key === 'bake').status = 'ready';
+    r = await run(['status', 'g1']);
+    assert.doesNotMatch(r.out, /decide g1 check-doneness/);
+    assert.match(r.out, /^gates waiting on earlier nodes \(1\): check-doneness$/m);
+    nodes.find((n) => n.key === 'bake').status = 'done';
+    r = await run(['status', 'g1']);
+    assert.match(r.out, /decide g1 check-doneness/);
+  } finally {
+    nodes.splice(-2, 2);
+    frontier = null;
+  }
 });
 await t("status answers each review item with its own actions: the row's, else its kind's, else the old list", async () => {
   nodes.push({ id: 'h1', key: 'held', status: 'needs_review', type: 'task' });

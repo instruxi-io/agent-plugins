@@ -140,6 +140,9 @@ and, for each ready node, up to `--workers` at once:
     key as `<agent>@<host:port>`, or set `ENFORCER_AGENT_KEY`, which is for the server in use.
   - The printed answer commands set `GRAPH_BASE_URL` for a server that `graphwatch` would not pick by itself. If the
     server has no decision route, the line says to answer in its app.
+  - `gates open` lists, counts in `needs you`, and gives a `decide` command for, only the gates the server's frontier
+    holds (decidable now); a gate behind a node not yet done is listed under `gates waiting on earlier nodes` with no
+    command. Without a readable frontier the gate's own prerequisite list decides.
   - A server that answers 404 `route_not_supported` is treated as one without that feature. With
     `ENFORCER_WORKER_AGENT_ID` set, a server other than the hosted one that has no credential route gets workers on the
     dispatcher's own key, said once; any other answer still stops the launch.
