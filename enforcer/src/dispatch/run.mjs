@@ -55,6 +55,7 @@ import { clip, parseTs } from './util.mjs';
 import { ATTEND_POLL_SECONDS, ATTEND_NOTE_SECONDS, needsYou, newItems, attentionLine, loadSeen, saveSeen, notify } from './attention.mjs';
 import { writeLog, redactFile, redactLogsDir, pruneLogs, addSecret, DEFAULT_LOG_DAYS, DEFAULT_LOG_MAX_BYTES } from './logs.mjs';
 import { workerLogName } from './stranded.mjs';
+import { runAttributes } from './otel.mjs';
 
 /** Per-worker spend cap passed as --max-budget-usd unless the operator overrides it. */
 export const DEFAULT_MAX_BUDGET_USD = HEADLESS_PROFILE.spend.defaultMaxBudgetUsd;
@@ -619,7 +620,9 @@ export class Dispatcher {
     // The harness's per-worker files (claude: an agent run's own MCP connection, see writeAgentMcpConfig), as paths only:
     // they are written after the credential is minted, just before the spawn.
     const adapter = adapterFor(harness);
-    const plan = adapter.plan({ state: this.state, key: n.key, args: a, route: r });
+    // the OTel resource attributes naming this graph and node (./otel.mjs); the run is claimed by the worker, after it starts
+    const otel = runAttributes({ graphId: this.g, node: n });
+    const plan = adapter.plan({ state: this.state, key: n.key, args: a, route: r, otel, cwd: path });
     // non-claude harnesses get git rules (codex cannot write git metadata in its sandbox: the dispatcher lands, landCodex)
     const rules = adapter.promptRules();
     if (rules) prompt += '\n' + rules;
@@ -713,6 +716,7 @@ export class Dispatcher {
       context: this.args.context,
       enforcerHome,
       governorHome,
+      node: n,
       baseUrl: a.baseUrl || null,
       route: r,
       routeEnv: a.routesEnv || process.env,
@@ -807,7 +811,7 @@ export class Dispatcher {
     }
     const logPath = join(this.logs, workerLogName(n.key, this.attempts.get(n.key), this.epoch, 'log'));
     // the lander gets the worker allowlist like every other worker (gh reads its sign-in from HOME), never the full environment
-    const env = workerEnv(this.g, process.env, { runId: card.run_id, workerRules: a.workerRules, context: a.context });
+    const env = workerEnv(this.g, process.env, { runId: card.run_id, node: n, workerRules: a.workerRules, context: a.context });
     for (const k of GH_CONFIG_ENV) if (process.env[k]) env[k] = process.env[k];
     const proc = spawnWorker(cmd, { cwd, logPath, env });
     proc.done.then(() => this.wakeUp());

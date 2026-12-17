@@ -1,0 +1,1 @@
+enforcer: dispatched workers' telemetry names its graph, node and run: `OTEL_RESOURCE_ATTRIBUTES` carries `enforcer.graph_id`, `enforcer.node_key`, `enforcer.node_id` (and `enforcer.run_id` when the dispatcher holds the run), merged with the operator's own value and, for claude, put in `--settings` so a folder's settings cannot replace it.

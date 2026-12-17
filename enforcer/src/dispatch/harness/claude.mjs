@@ -1,6 +1,6 @@
 // The Claude Code worker: `claude -p` with this checkout as the plugin, the graph-worker agent, stream-json output,
 // and, on a route with an endpoint, ANTHROPIC_BASE_URL and the model aliases (docs/graph/ROUTES.md section 4).
-import { closeSync, openSync, writeSync, chmodSync, rmSync, readdirSync } from 'node:fs';
+import { closeSync, openSync, writeSync, chmodSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertIdent } from '../ident.mjs';
 import { addSecret } from '../logs.mjs';
@@ -8,6 +8,8 @@ import { isObj } from '../util.mjs';
 import { pluginDirs, routeToken, readStream, PLUGIN_DIR } from './common.mjs';
 import { exportsElsewhere, isHosted } from '../server.mjs';
 import { status as exporterStatus } from '../../../lib/governor/adapters/claude-code/telemetry.mjs';
+import { claudeSettingsPath, projectSettingsPaths } from '../../../hooks/claude/paths.mjs';
+import { mergeResourceAttributes } from '../otel.mjs';
 
 export const AGENT = process.env.GRAPH_DISPATCH_AGENT || 'enforcer:graph-worker';
 export const GRAPH_TOOLS = ['graph_next_work', 'graph_heartbeat', 'graph_report', 'graph_remember', 'graph_plan_status'];
@@ -18,8 +20,34 @@ export const BASE_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob', 'Too
 export const DISABLED_PLUGINS = { 'enforcer@instruxi': false };
 /** Settings variables that switch Claude Code's own export off: over the operator's settings, which may send it to another server. */
 export const TELEMETRY_OFF = { CLAUDE_CODE_ENABLE_TELEMETRY: '0', OTEL_METRICS_EXPORTER: 'none', OTEL_LOGS_EXPORTER: 'none', OTEL_TRACES_EXPORTER: 'none' };
-export const workerSettings = ({ telemetryOff = false } = {}) =>
-  JSON.stringify({ enabledPlugins: DISABLED_PLUGINS, ...(telemetryOff ? { env: TELEMETRY_OFF } : {}) });
+export const workerSettings = ({ telemetryOff = false, resourceAttributes = null } = {}) =>
+  JSON.stringify({
+    enabledPlugins: DISABLED_PLUGINS,
+    ...(telemetryOff ? { env: TELEMETRY_OFF } : resourceAttributes ? { env: { OTEL_RESOURCE_ATTRIBUTES: resourceAttributes } } : {}),
+  });
+
+const settingsEnvValue = (path, name) => {
+  try {
+    const v = JSON.parse(readFileSync(path, 'utf8'))?.env?.[name];
+    return typeof v === 'string' ? v : null;
+  } catch {
+    return null; // missing or unreadable: Claude Code reads nothing from it either
+  }
+};
+
+/**
+ * OTEL_RESOURCE_ATTRIBUTES for a Claude worker's --settings: the launch's attributes (../otel.mjs runAttributes) merged
+ * over what the worker would otherwise export. Claude Code applies its settings files' `env` over the process
+ * environment (user, then project, then local; the --settings flag over all three), so a folder whose
+ * local settings hold gwlite.workspace=<id> would replace the value workerEnv puts in the environment.
+ * Merging all four here, in that order, keeps every entry and puts the launch's attributes on top. Null for no attributes.
+ */
+export function workerResourceAttributes(attrs, cwd = null, env = process.env) {
+  if (!attrs?.length) return null;
+  const sources = [env.OTEL_RESOURCE_ATTRIBUTES, settingsEnvValue(claudeSettingsPath(), 'OTEL_RESOURCE_ATTRIBUTES')];
+  if (cwd) for (const f of projectSettingsPaths(cwd)) sources.push(settingsEnvValue(f, 'OTEL_RESOURCE_ATTRIBUTES'));
+  return mergeResourceAttributes(sources, attrs);
+}
 
 export const allowedTools = () => [...BASE_TOOLS, ...PREFIXES.flatMap((p) => GRAPH_TOOLS.map((t) => p + t))];
 
@@ -125,10 +153,16 @@ export default {
   apis: ['anthropic'],
 
   /** The argv of a worker launch. `session` names (or with `resume`, continues) a claude session. */
-  command(prompt, model, args, key, { session = null, resume = false, maxTurns = null, mcpConfig = null, telemetryOff = false, endpoint = false } = {}) {
+  command(
+    prompt,
+    model,
+    args,
+    key,
+    { session = null, resume = false, maxTurns = null, mcpConfig = null, telemetryOff = false, endpoint = false, resourceAttributes = null } = {},
+  ) {
     const cmd = [args.agentBin || process.env.CLAUDE_BIN || 'claude', '-p', prompt, '--agent', AGENT, '--model', model];
     for (const d of pluginDirs(args.pluginDir)) cmd.push('--plugin-dir', d);
-    cmd.push('--settings', workerSettings({ telemetryOff }));
+    cmd.push('--settings', workerSettings({ telemetryOff, resourceAttributes }));
     // The path is in argv, the key is only inside the 0600 file.
     if (mcpConfig) cmd.push('--mcp-config', mcpConfig, '--strict-mcp-config');
     if (session) cmd.push(resume ? '--resume' : '--session-id', session);
@@ -158,11 +192,14 @@ export default {
    * A worker with a key of its own talks to the API through its own MCP connection (see writeAgentMcpConfig), never the
    * stored sign-in. So does every worker on a server other than the hosted one: the plugin's .mcp.json names the hosted
    * address. Only a worker on the hosted service with the operator's sign-in uses the plugin's connection.
+   * A launch for a node (`otel`, ../otel.mjs runAttributes) whose telemetry is on gets the resource attributes that
+   * name its graph, node and run in --settings (workerResourceAttributes), read from `cwd`, the worker's checkout.
    */
-  plan({ state, key, args }) {
+  plan({ state, key, args, otel = null, cwd = null }) {
     const own = args.mcpUrl && (args.agentKey || args.operatorKey || !isHosted(args.mcpUrl));
     const off = args.mcpUrl && exportsElsewhere(args.mcpUrl, exporterStatus().endpoint);
-    return { mcpConfig: own ? mcpConfigPath(state, key) : null, ...(off ? { telemetryOff: true } : {}) };
+    const resourceAttributes = off ? null : workerResourceAttributes(otel, cwd);
+    return { mcpConfig: own ? mcpConfigPath(state, key) : null, ...(off ? { telemetryOff: true } : {}), ...(resourceAttributes ? { resourceAttributes } : {}) };
   },
 
   prepareWhat: 'write its MCP config',

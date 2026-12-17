@@ -13,6 +13,11 @@
 //   - AGENTS.md: the graph-worker instructions (agents/graph-worker.md), which Codex reads from CODEX_HOME.
 // Without an endpoint nothing is written: Codex runs on the operator's CODEX_HOME (its login, its plugins and hooks)
 // with the enforcer server given on the command line, as before.
+//
+// The resource attributes naming the graph, node and run (../otel.mjs) reach Codex only as OTEL_RESOURCE_ATTRIBUTES in
+// its environment (workerEnv): Codex documents no [otel] key for resource attributes, and whether its exporter reads the
+// variable is not documented either (its Rust OTel SDK's default resource does read it). Unverified, so a Codex
+// worker's telemetry may carry no node link.
 import { closeSync, chmodSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
