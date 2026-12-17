@@ -177,6 +177,14 @@ export class API {
   async runs(g, n) {
     return (await this.call('GET', `/graphs/${g}/nodes/${n}/runs`)).data || [];
   }
+  /**
+   * The open node_over_cap items on one node: each carries over_cap {run_id, reason, run_status}. A plain read on both
+   * servers (the hosted review queue and Graph Watch Lite's), so it never touches a lease.
+   */
+  // api-used: reads data
+  async overCapItems(g, n) {
+    return (await this.call('GET', `/graphs/${g}/review?kind=node_over_cap&node_id=${encodeURIComponent(n)}`)).data || [];
+  }
   // api-used: reads data
   async reviewOpen(g) {
     return (await this.call('GET', `/graphs/${g}/review?open`)).data || [];

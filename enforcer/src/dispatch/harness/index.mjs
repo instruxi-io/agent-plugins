@@ -12,6 +12,9 @@
 //   prepare?(plan, ctx) -> {env, cleanup, notes?}        writes those files (0600) just before the spawn; may be async
 //   serverProblem?(base) -> string|null                  why its workers cannot reach that Enforcer server (no per-run MCP setting), else null
 //   prepareWhat?         what prepare does, for the refusal line when it throws
+//   hookless?(route) -> boolean                          true when a worker on this route runs none of the plugin's hooks,
+//                                                        so no run-state file is written and the dispatcher reads its run
+//                                                        itself (Dispatcher.pollRunState): gemini, codex on an endpoint
 //   promptRules() -> string                              appended to the worker prompt ('' for none)
 //   events(path) -> Iterable                             the worker stream as Claude-shaped events (summarize reads them)
 //   sweep?(state)                                        remove every per-worker file it leaves in the state dir (start, shutdown)
@@ -28,7 +31,7 @@ import gemini from './gemini.mjs';
 
 /** @typedef {{ name: string, caps: {supported: boolean, experimental: boolean, models: string[]|null, resume: boolean, why?: string},
  *   apis: string[], command: Function, env?: Function, endpointEnv?: Function, plan: Function, prepare?: Function, serverProblem?: (base: string) => string|null,
- *   prepareWhat?: string, promptRules: () => string, events: (path: string) => Iterable<any>, preflight?: Function, sweep?: Function,
+ *   prepareWhat?: string, hookless?: (route: any) => boolean, promptRules: () => string, events: (path: string) => Iterable<any>, preflight?: Function, sweep?: Function,
  *   usageAfterExit?: (summary: any, ctx: {model: string|null, endpoint: any}) => object|null }} HarnessAdapter */
 
 /** @type {Record<string, HarnessAdapter>} */

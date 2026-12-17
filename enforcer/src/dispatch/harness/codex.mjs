@@ -441,6 +441,9 @@ export default {
   events: codexEvents,
   // a codex worker completes its run through MCP before it exits, without usage: the dispatcher posts it afterwards
   usageAfterExit: (s, { model }) => codexRunUsage(s, { model }),
+  // On an endpoint route its CODEX_HOME has no plugin installed, so no hook writes the run-state file; without an
+  // endpoint it runs the operator's CODEX_HOME and that install's hooks.
+  hookless: (route) => Boolean(route?.endpoint),
   preflight: codexPreflight,
   sweep: (state) => removeCodexHomes(state),
 };
