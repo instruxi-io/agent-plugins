@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.15.6
+
+- The embedded API specs are re-pinned to each service's default branch (graph cb1b8642, v3 cf122607, files a2d20bb7, governance 85480c61, MCP manifest 3e29441e) and the generated types regenerated: the hosted frontier `held` and the held-work fields are now in the pinned spec, and the two `held` drift entries are removed.
+- enforcer: a claude worker's reported tokens and `cost_usd` (live heartbeat usage, the heartbeat and report hooks, and the usage posted after exit) now cover everything it spent on the step: the whole session from launch for a cold launch, including the first model request before the claim (the cold cache write of the system prompt, which was missing and made a $0.11 step read $0.02), and from this step's prompt in a resumed warm session, so an earlier step's work is not counted again. `turns` stays counted from the claim, so the claiming response does not eat a step's turn cap.
+
 ## 1.15.5
 
 - A gate held by its decision (enforcer-dag rule 2: a decision outside the gate's `data.proceed` leaves it `blocked`) now needs you. `enforcer dispatch status` lists it under "gates held by a decision" with the `graphwatch decide` command that decides it again and counts it in "needs you"; the graph picker shows such a graph as "needs you", not waiting; and `--attend` rings once for it and stays up, its "waiting on you" line naming what the server holds. The dispatcher reads the frontier's `held` list (`{node_id, key, why}`) when the server sends one, and otherwise derives a held gate from its decided run against `data.proceed`, so it works on Graph Watch Lite and on the hosted service before and after G2. Anything else in `held` (a node in review, over its cap) also keeps `--attend` up and points at the inbox. `reject` is offered on a `verdict_rejected` item that lists no actions of its own.
