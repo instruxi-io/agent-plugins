@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.15.5
+
+- A gate held by its decision (enforcer-dag rule 2: a decision outside the gate's `data.proceed` leaves it `blocked`) now needs you. `enforcer dispatch status` lists it under "gates held by a decision" with the `graphwatch decide` command that decides it again and counts it in "needs you"; the graph picker shows such a graph as "needs you", not waiting; and `--attend` rings once for it and stays up, its "waiting on you" line naming what the server holds. The dispatcher reads the frontier's `held` list (`{node_id, key, why}`) when the server sends one, and otherwise derives a held gate from its decided run against `data.proceed`, so it works on Graph Watch Lite and on the hosted service before and after G2. Anything else in `held` (a node in review, over its cap) also keeps `--attend` up and points at the inbox. `reject` is offered on a `verdict_rejected` item that lists no actions of its own.
+
 ## 1.15.4
 
 - enforcer: the dispatcher now also stops gemini workers, and codex workers on an endpoint route, when their run is over its cap, reclaimed or finished. These workers run none of the plugin's hooks, so the dispatcher reads their run itself. It reads `GET .../nodes/{n}/runs`, plus the node's open `node_over_cap` review items while the run is running, at most once every third of the lease and never more often than every 15 s per worker. It never sends a heartbeat for them, so it never extends their lease. It acts as `heartbeatAction` does. The run is the one the worker's own stream claimed, else the node's only running run opened since the launch. `reclaimed` and `finished` are acted on only after two reads in a row and never after the worker's own `graph_report`. When a node waits on a retry (a future `not_before`, `opens_at` or `wait_until`), the dispatcher no longer exits 6. It keeps running, logs `retrying <key> at <time>` and sleeps until that time, at most 10 minutes per sleep. `enforcer dispatch status` shows the same line. With nothing pending, the idle exits are unchanged.
