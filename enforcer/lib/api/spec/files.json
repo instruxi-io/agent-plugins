@@ -4278,7 +4278,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Native uplink does not support S3-style presigned URLs; use /download instead.",
+        "description": "Native uplink does not support S3-style presigned URLs; this route never succeeds. It always answers 501 with a GetPresignedUrlResponse body (success=false and a message pointing at /download), so there is no 2xx response.",
         "tags": [
           "files"
         ],
@@ -4310,7 +4310,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/github_com_enforcer-files_internal_delivery_http_dto.ErrorResponse"
+                  "$ref": "#/components/schemas/github_com_enforcer-files_internal_domain_models.GetPresignedUrlResponse"
                 }
               }
             }
@@ -7348,7 +7348,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Removes one of YOUR files from a group. Tenant admins may remove any share in the tenant.",
+        "description": "Removes one of YOUR files from a group, whether or not you are in that group (an owner may share to a group they can see but are not in, and may always take it back). Tenant admins may remove any share in the tenant.",
         "tags": [
           "sharing"
         ],
@@ -7396,7 +7396,7 @@
             }
           },
           "403": {
-            "description": "Not a member of this group, or not the file's owner",
+            "description": "Not the file's owner",
             "content": {
               "application/json": {
                 "schema": {

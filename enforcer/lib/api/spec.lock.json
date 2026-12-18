@@ -5,34 +5,34 @@
       "repo": "enforcer-graph",
       "path": "docs/swagger.json",
       "kind": "swagger2",
-      "ref": "8be031af6e118453c998085a61f5e88cb1db64ff",
+      "ref": "cb1b8642f3888a14d7747bd7a2782869d0180ba7",
       "file": "spec/graph.json",
-      "upstream_sha256": "8f2c4c1be95f6c354905be7ad8dbd82fb36fee2f7096aa670f4ecacccf7e119d",
-      "sha256": "145d71702e3bb1adf45f7d0d80acf0813360699a6210bbf06db5a70fd1a6e032"
+      "upstream_sha256": "b27e22b80ee6566146324ca53d49b8f7b3731b356175a5546f96c8efeafc026d",
+      "sha256": "e5988ac60405601476fc5eefe37015b5d983ac18588966e2f1ebbb4568b1ba68"
     },
     "v3": {
       "repo": "enforcer-v3",
       "path": "docs/swagger.json",
       "kind": "swagger2",
-      "ref": "1dafaebb3400251316256cbbcf42fb05bda7b0b5",
+      "ref": "cf122607a10930ba4d57682ebaba60ac01020b93",
       "file": "spec/v3.json",
-      "upstream_sha256": "88ecc1f76c5252cbafb3213173fad4632b49d5d548278e49c01a689660b6dc80",
-      "sha256": "b6750bd4db7b04f3867909ae8a6a220e5d73d226874955b7fadd78b36fd4b6b9"
+      "upstream_sha256": "3a6ff71782d00c06a3f1158c678982dd450249fedbd040274e38a5db96fffd46",
+      "sha256": "e8b7f280da1fda90881d88c0dc989b20809d5bbd74a675004880a69157bf5190"
     },
     "files": {
       "repo": "enforcer-files",
       "path": "docs/swagger.json",
       "kind": "swagger2",
-      "ref": "cd8313bf22af7c1d4033a71154a2e12ae702c2c8",
+      "ref": "a2d20bb79d4f97ff97c4f3b53d64637d61e74c5d",
       "file": "spec/files.json",
-      "upstream_sha256": "d52ed9bd733e4bec21d3032e7b1f0d94aa04e1b1a11062f190ecee66383484f2",
-      "sha256": "739312d413f3d1952f6ad96b818a9262d0ccd241081bc92ab572cc7e8d668d03"
+      "upstream_sha256": "35249bcf3c4f487bc5b3275f989a059493123783d9cfa0f49f32281321425e50",
+      "sha256": "6b3abb041641d6ee673bdcf3ab22c57962a8d0193467d6df408b29c05fbde09e"
     },
     "governance": {
       "repo": "enforcer-governance",
       "path": "docs/swagger.json",
       "kind": "swagger2",
-      "ref": "93c8b5e5d02d95472022534f18ef2c7647eb263f",
+      "ref": "85480c6175d1faa914bf09f02008beaf16080b78",
       "file": "spec/governance.json",
       "upstream_sha256": "674d6155bc484fc984a6d6641af5d073a0de0d670888944b026b111282902643",
       "sha256": "f590aa074145277099667d7f53be8d8d56f14dcc8719695ffcab12ba340c4358"
@@ -41,7 +41,7 @@
       "repo": "enforcer-v3-mcp",
       "path": "tool-names.json",
       "kind": "json",
-      "ref": "fe2763714994637fbaba55d9ee744a75d8a6a061",
+      "ref": "3e29441edfe31c5121a42226a97761f601ea2d21",
       "file": "spec/mcp-manifest.json",
       "upstream_sha256": "ea82b3f2125a2637f944928db452f19e087151597cba266f5b14f9b46fd11b0d",
       "sha256": "ea82b3f2125a2637f944928db452f19e087151597cba266f5b14f9b46fd11b0d"

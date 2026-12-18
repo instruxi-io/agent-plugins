@@ -100,8 +100,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/internal_a2a.RPCResponse"
                 }
               }
             }
@@ -142,8 +141,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/internal_a2a.ExtendedAgentCard"
                 }
               }
             }
@@ -2232,7 +2230,7 @@
           {
             "name": "include",
             "in": "query",
-            "description": "csv of progress (progress {done, live, ratio} and complete on every row) and work_counts (work_counts {ready, running, gates, needs_me} on every row of the page, from the same work states as work=)",
+            "description": "csv of progress (progress {done, live, ratio} and complete on every row) and work_counts (work_counts {ready, running, gates, needs_me, held} on every row of the page, from the same work states as work=)",
             "schema": {
               "type": "string"
             }
@@ -2960,6 +2958,67 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/enforcer-graph_internal_httpx.AcceptanceLintResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/graphs/validate": {
+      "post": {
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "description": "Runs the checks POST /graphs/import runs before it writes, on the document itself (not wrapped in `document`), and creates nothing. Always 200 for a JSON body that parses: `errors` holds the first fault, with the code import would answer (invalid_body, invalid_lifecycle, loop_requires_terminal, or acceptance_lint for a document declaring data.acceptance_lint=block). `lint` is the acceptance lint of every node, including acceptance_missing on task, bug and chore nodes; `valid` is false when errors is not empty or a lint entry has severity error. name and slug are not required, so a draft can be checked before it has them.",
+        "tags": [
+          "graph-import"
+        ],
+        "summary": "Check a graph document without writing anything",
+        "operationId": "validateGraphDocument",
+        "requestBody": {
+          "required": true,
+          "description": "the document",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal_graphimport.Document"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/internal_graphimport.ValidateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
                 }
               }
             }
@@ -4362,6 +4421,138 @@
         }
       }
     },
+    "/graphs/{graphId}/apply": {
+      "post": {
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "description": "Reconciles an EXISTING graph to `document` in ONE transaction: it lands whole or not at all. The document is validated exactly as POST /graphs/validate does (400 invalid_body or the import code); its mode and dependency_edge_type must equal the graph's (400 invalid_body \"mode cannot change\" / \"dependency_edge_type cannot change\"); name and slug are ignored; more than 2000 nodes is 413 graph_too_large; when the graph's data.acceptance_lint is block, a lint warning is 422 acceptance_lint. When `expected_hash` is sent it must equal the current export's document_hash, else 409 document_changed with data.document_hash. Nodes match by key: a new key is inserted through the nodes/batch write path (a key on an archived row restores that row); a key in both gets the document's type, title and description, and its data shallow-merged (a top-level key sent as null is removed); status, runs, leases and assignee are never touched; a live key the document omits is archived, unless it has a running run or is verifying, which refuses the whole apply with 409 node_busy and data.keys. Edges between live nodes compare on (from key, to key, type), never counting edges with data.auto = \"resource\": missing ones are created, extra ones are DELETED, matching ones are kept with their weight and data. A cycle is 409 edge_would_create_cycle. The graph's description is updated when the document carries one. Records graph.applied with the six counts. `dry_run` does all of it and rolls back (applied=false).",
+        "tags": [
+          "apply"
+        ],
+        "summary": "Apply a document to a graph",
+        "operationId": "applyGraphDocument",
+        "parameters": [
+          {
+            "name": "graphId",
+            "in": "path",
+            "description": "graph id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "document to apply",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal_apply.ApplyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/internal_apply.ApplyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/internal_apply.ConflictResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.AcceptanceLintResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/graphs/{graphId}/auditors": {
       "get": {
         "security": [
@@ -5527,6 +5718,97 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/graphs/{graphId}/document": {
+      "get": {
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "description": "Returns the graph in the SAME shape POST /graphs/import accepts: every non-archived node sorted by key with its type, title, description and stored data, `requires` (edges of the graph's dependency_edge_type, without the automatic resource ordering edges) and `links` (every other edge type). Status, runs, assignee, ids and timestamps are never included. `document_hash` is the sha256 of {dependency_edge_type, description, mode, nodes}; name and slug are not hashed. A graph with more than 2000 live nodes is 413 graph_too_large.",
+        "tags": [
+          "document"
+        ],
+        "summary": "Export a graph as an import document",
+        "operationId": "getGraphDocument",
+        "parameters": [
+          {
+            "name": "graphId",
+            "in": "path",
+            "description": "graph id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/internal_graphdoc.DocumentResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/enforcer-graph_internal_httpx.ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
             "content": {
               "application/json": {
                 "schema": {
@@ -7863,7 +8145,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Returns the unfinished nodes with no unfinished prerequisite — what an agent can pick up right now. A node with no dependency edges is always in the frontier, which is what makes a fresh task graph start. Only defined on a dag-mode graph. A node whose `not_before` is still in the future is left out of `data` and listed in `waiting` ({node_id, key, not_before}, earliest first) when it would otherwise be runnable, so a harness can tell \"not yet\" from \"blocked by a prerequisite\". With rank=1 the same list comes back sorted by priority (blast radius from the graph, risk and effort from the judgment service when the tenant has opted in) with a `rank` object on every node; this GET MAY WRITE A CACHE (nodes.rank) for nodes it judged, and it never fails because the judge did — unavailable or disabled judgment answers 200 with blast-radius ordering and an X-Graph-Rank header (unavailable, token_cap, graph_budget, disabled). Without rank the response is unchanged. `for=me|mine` narrows advisory nodes in `data` and `waiting` by assignment (contract §10); absent, every advisory node is listed. A node with assignment_mode required is listed only for its assignee account or a member of its assignee group, whatever `for` is. Each node carries assignment_mode, private (data.private; not enforced), viewer_can_claim and claim_block for this caller.",
+        "description": "Returns the unfinished nodes with no unfinished prerequisite — what an agent can pick up right now. A node with no dependency edges is always in the frontier, which is what makes a fresh task graph start. Only defined on a dag-mode graph. A node whose `not_before` is still in the future is left out of `data` and listed in `waiting` ({node_id, key, not_before}, earliest first) when it would otherwise be runnable, so a harness can tell \"not yet\" from \"blocked by a prerequisite\". `held` ({node_id, key, why}, claim order; enforcer-dag rule 5) lists what nothing can run until a person answers: why needs_review (in review), gate_held (a gate whose decision held it, not in `data`: decide it again) or over_cap (an open node_over_cap item); with an empty `data` and `waiting` and nothing running or verifying, a non-empty `held` means the graph WAITS for a person, not that it is complete. A gate on the frontier is decided by a person and is never claimed. With rank=1 the same list comes back sorted by priority (blast radius from the graph, risk and effort from the judgment service when the tenant has opted in) with a `rank` object on every node; this GET MAY WRITE A CACHE (nodes.rank) for nodes it judged, and it never fails because the judge did — unavailable or disabled judgment answers 200 with blast-radius ordering and an X-Graph-Rank header (unavailable, token_cap, graph_budget, disabled). Without rank the response is unchanged. `for=me|mine` narrows advisory nodes in `data` and `waiting` by assignment (contract §10); absent, every advisory node is listed. A node with assignment_mode required is listed only for its assignee account or a member of its assignee group, whatever `for` is. Each node carries assignment_mode, private (data.private; not enforced), viewer_can_claim and claim_block for this caller.",
         "tags": [
           "traverse"
         ],
@@ -7972,7 +8254,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Takes up to `limit` nodes whose prerequisites are all done, sets each to `running` and opens a run against it — in ONE transaction, with row locks, so two harnesses working the same graph never claim the same node. A `running` node is not in the frontier, so it does not come back until a run finishes. `include=criteria,skills,observations,inputs` returns each node's acceptance list, resolved skills, newest 20 observations and resolved inputs (each data.inputs entry as the upstream node's latest succeeded output with provenance, or absent with a reason; never a failed claim) in the same response, read after the claim commits, so a harness needs one call rather than five. `include=upstream` (depth `upstream_depth`, 1..3, default 1) adds `upstream`: each prerequisite reachable along the dependency edge type, nearest first, with its status, its current-epoch latest succeeded run (outputs, clipped report, verdict, evidence; null when none), newest 10 observations, links and file ids — bounded at 32 KB per prerequisite and 128 KB per card (docs/UPSTREAM_CONTRACT.md), and limit must be <= 10 with it. EPOCHS: each card carries `epoch` and `epoch_attempt` (1-based within the epoch, what a retry budget should read); `attempt` stays monotonic across resets, and `failed_attempts` counts failed runs IN THE CURRENT EPOCH only — a contract change for a graph that was reset, identical otherwise. Inputs resolve from the current epoch's runs only (absent `previous_epoch` otherwise) unless a reference ends in `@previous`. Each claimed node carries its work_state (docs/WORK_LOBBY_CONTRACT.md §17), read through graph_node_work after the claim: `claimed`. LAST_REJECTION (migration 090, no include needed): a card whose node has an earlier attempt this epoch judged `rejected` carries `last_rejection` — that run's id, attempt and stored verdict (state, reason, per-criterion results, checks) plus `rejections` / `max_rejections`, the gate rejections counted this epoch against approval.max_rejections (default 3). A node that reaches the cap is `needs_review`: no claim takes it until a person resolves its rejections_exhausted review item. IDEMPOTENCY-KEY (optional header; printable ASCII, 1–255 characters): a retry with the same key from the same account within 24 hours of the original claim returns the runs that claim opened — the same run ids and nodes — instead of claiming more, with `replayed: true`, header Idempotent-Replayed: true, and each card in its CURRENT state: `run_status` (present only on a replay) says whether the run is still running, or has since succeeded, failed, been abandoned (reclaimed) or cancelled; `lease_expires_at` is the live lease while it runs and its ended_at once it ended. Gate 3 runs first, so a caller who lost the graph gets 404. The same key with a different request (graph, route, node, limit, for, include, upstream_depth or runner) is 422 idempotency_key_reused; a malformed key is 400 invalid_idempotency_key; neither claims anything. A claim that opened nothing (an empty frontier, a refused claim) records nothing, so its retry claims again. Concurrent claims with one key are serialised: one opens runs, the rest replay them. Keys are scoped to (tenant, account); after 24 hours a key claims afresh.",
+        "description": "Takes up to `limit` nodes whose prerequisites are all done, sets each to `running` and opens a run against it. A gate is never claimed: a person decides it through /nodes/{nodeId}/decide, so a gate on the frontier is left out of the claim and out of `remaining` — in ONE transaction, with row locks, so two harnesses working the same graph never claim the same node. A `running` node is not in the frontier, so it does not come back until a run finishes. `include=criteria,skills,observations,inputs` returns each node's acceptance list, resolved skills, newest 20 observations and resolved inputs (each data.inputs entry as the upstream node's latest succeeded output with provenance, or absent with a reason; never a failed claim) in the same response, read after the claim commits, so a harness needs one call rather than five. `include=upstream` (depth `upstream_depth`, 1..3, default 1) adds `upstream`: each prerequisite reachable along the dependency edge type, nearest first, with its status, its current-epoch latest succeeded run (outputs, clipped report, verdict, evidence; null when none), newest 10 observations, links and file ids — bounded at 32 KB per prerequisite and 128 KB per card (docs/UPSTREAM_CONTRACT.md), and limit must be <= 10 with it. EPOCHS: each card carries `epoch` and `epoch_attempt` (1-based within the epoch, what a retry budget should read); `attempt` stays monotonic across resets, and `failed_attempts` counts failed runs IN THE CURRENT EPOCH only — a contract change for a graph that was reset, identical otherwise. Inputs resolve from the current epoch's runs only (absent `previous_epoch` otherwise) unless a reference ends in `@previous`. Each claimed node carries its work_state (docs/WORK_LOBBY_CONTRACT.md §17), read through graph_node_work after the claim: `claimed`. LAST_REJECTION (migration 090, no include needed): a card whose node has an earlier attempt this epoch judged `rejected` carries `last_rejection` — that run's id, attempt and stored verdict (state, reason, per-criterion results, checks) plus `rejections` / `max_rejections`, the gate rejections counted this epoch against approval.max_rejections (default 3). A node that reaches the cap is `needs_review`: no claim takes it until a person resolves its rejections_exhausted review item. IDEMPOTENCY-KEY (optional header; printable ASCII, 1–255 characters): a retry with the same key from the same account within 24 hours of the original claim returns the runs that claim opened — the same run ids and nodes — instead of claiming more, with `replayed: true`, header Idempotent-Replayed: true, and each card in its CURRENT state: `run_status` (present only on a replay) says whether the run is still running, or has since succeeded, failed, been abandoned (reclaimed) or cancelled; `lease_expires_at` is the live lease while it runs and its ended_at once it ended. Gate 3 runs first, so a caller who lost the graph gets 404. The same key with a different request (graph, route, node, limit, for, include, upstream_depth or runner) is 422 idempotency_key_reused; a malformed key is 400 invalid_idempotency_key; neither claims anything. A claim that opened nothing (an empty frontier, a refused claim) records nothing, so its retry claims again. Concurrent claims with one key are serialised: one opens runs, the rest replay them. Keys are scoped to (tenant, account); after 24 hours a key claims afresh.",
         "tags": [
           "runs"
         ],
@@ -8777,7 +9059,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "A link that lets one person act on their own step or request on this plan without signing in: take it, mark it done, add a note, answer a request put to them, upload a file. It is an enforcer-v3 portal link issued for their email (v3 keeps a shell account for them that a later sign-in claims, same id), and the plan is shared with that account as an editor; the link reaches only the /gvnr/guest routes, and those only for node_ids and the requests put to them on this plan. It expires after days (1..30, default 14) and can be revoked. The token is in the answer once (url carries it in the fragment) and never again. Their steps are recorded as theirs and marked guest in GET /graphs/{id}/steps. Editor on the plan, a person (a portal, agent or client credential is 403 insufficient_scope). 400 invalid_body (no name, no email or account_id, a node that is not a live task of this plan, days out of range, a link for yourself); 404 graph_not_found; 503 guest_links_unavailable or groups_unavailable (retry).",
+        "description": "A link that lets one person act on their own step or request on this plan without signing in: take it, mark it done, add a note, answer a request put to them, upload a file. It is an enforcer-v3 portal link issued for their email (v3 keeps a shell account for them that a later sign-in claims, same id), and the plan is shared with that account as an editor; the link reaches only the /gvnr/guest routes, and those only for node_ids and the requests put to them on this plan. It expires after days (1..30, default 14) and can be revoked. The token is in the answer once (url carries it in the fragment) and never again; when the email or account_id is someone who already signs in to this workspace, token and url are empty and the credential is turned off (they act signed in, and the plan emails them their own buttons), so a link never hands its maker a credential for a colleague's account. Their steps are recorded as theirs and marked guest in GET /graphs/{id}/steps. Editor on the plan, a person (a portal, agent or client credential is 403 insufficient_scope). 400 invalid_body (no name, no email or account_id, a node that is not a live task of this plan, days out of range, a link for yourself); 404 graph_not_found; 503 guest_links_unavailable or groups_unavailable (retry).",
         "tags": [
           "graphs"
         ],
@@ -12183,7 +12465,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Claims the named node when its prerequisites are all satisfied, opening a run against it exactly as /frontier/claim does. For an executor that already knows which node it is — a workflow bound to one step — rather than one asking the graph what to do next. Refuses with 409 node_not_runnable when the node is not runnable, saying which reason. A node with assignment_mode required is refused with 409 node_reserved unless the caller is the assignee account or a member of the assignee group, before any run is opened or reclaimed. Changing that mode or assignee needs graph admin. The card carries assignment_mode, private (data.private; not implied by required, not enforced), viewer_can_claim and claim_block for this caller. Takes the same `include` as /frontier/claim, and returns the same card: `epoch`, `epoch_attempt`, and `failed_attempts` counted in the current epoch. Each claimed node carries its work_state (docs/WORK_LOBBY_CONTRACT.md §17), read through graph_node_work after the claim: `claimed`. LAST_REJECTION (migration 090, no include needed): a card whose node has an earlier attempt this epoch judged `rejected` carries `last_rejection` — that run's id, attempt and stored verdict (state, reason, per-criterion results, checks) plus `rejections` / `max_rejections`, the gate rejections counted this epoch against approval.max_rejections (default 3). A node that reaches the cap is `needs_review`: no claim takes it until a person resolves its rejections_exhausted review item. IDEMPOTENCY-KEY (optional header; printable ASCII, 1–255 characters): a retry with the same key from the same account within 24 hours of the original claim returns the runs that claim opened — the same run ids and nodes — instead of claiming more, with `replayed: true`, header Idempotent-Replayed: true, and each card in its CURRENT state: `run_status` (present only on a replay) says whether the run is still running, or has since succeeded, failed, been abandoned (reclaimed) or cancelled; `lease_expires_at` is the live lease while it runs and its ended_at once it ended. Gate 3 runs first, so a caller who lost the graph gets 404. The same key with a different request (graph, route, node, limit, for, include, upstream_depth or runner) is 422 idempotency_key_reused; a malformed key is 400 invalid_idempotency_key; neither claims anything. A claim that opened nothing (an empty frontier, a refused claim) records nothing, so its retry claims again. Concurrent claims with one key are serialised: one opens runs, the rest replay them. Keys are scoped to (tenant, account); after 24 hours a key claims afresh.",
+        "description": "Claims the named node when its prerequisites are all satisfied, opening a run against it exactly as /frontier/claim does. For an executor that already knows which node it is — a workflow bound to one step — rather than one asking the graph what to do next. Refuses with 409 node_not_runnable when the node is not runnable, saying which reason. A gate is never claimed, whatever its status: a person decides it through /nodes/{nodeId}/decide, and a named claim of one is 409 node_not_runnable. A node with assignment_mode required is refused with 409 node_reserved unless the caller is the assignee account or a member of the assignee group, before any run is opened or reclaimed. Changing that mode or assignee needs graph admin. The card carries assignment_mode, private (data.private; not implied by required, not enforced), viewer_can_claim and claim_block for this caller. Takes the same `include` as /frontier/claim, and returns the same card: `epoch`, `epoch_attempt`, and `failed_attempts` counted in the current epoch. Each claimed node carries its work_state (docs/WORK_LOBBY_CONTRACT.md §17), read through graph_node_work after the claim: `claimed`. LAST_REJECTION (migration 090, no include needed): a card whose node has an earlier attempt this epoch judged `rejected` carries `last_rejection` — that run's id, attempt and stored verdict (state, reason, per-criterion results, checks) plus `rejections` / `max_rejections`, the gate rejections counted this epoch against approval.max_rejections (default 3). A node that reaches the cap is `needs_review`: no claim takes it until a person resolves its rejections_exhausted review item. IDEMPOTENCY-KEY (optional header; printable ASCII, 1–255 characters): a retry with the same key from the same account within 24 hours of the original claim returns the runs that claim opened — the same run ids and nodes — instead of claiming more, with `replayed: true`, header Idempotent-Replayed: true, and each card in its CURRENT state: `run_status` (present only on a replay) says whether the run is still running, or has since succeeded, failed, been abandoned (reclaimed) or cancelled; `lease_expires_at` is the live lease while it runs and its ended_at once it ended. Gate 3 runs first, so a caller who lost the graph gets 404. The same key with a different request (graph, route, node, limit, for, include, upstream_depth or runner) is 422 idempotency_key_reused; a malformed key is 400 invalid_idempotency_key; neither claims anything. A claim that opened nothing (an empty frontier, a refused claim) records nothing, so its retry claims again. Concurrent claims with one key are serialised: one opens runs, the rest replay them. Keys are scoped to (tenant, account); after 24 hours a key claims afresh.",
         "tags": [
           "runs"
         ],
@@ -12344,7 +12626,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "A gate is DECIDED, not judged (docs/VALIDATION_CONTRACT.md §6b). An arbitrator — the graph owner, a tenant admin, or an account or group in the graph's validation `arbitrators` — records the decision, and in ONE transaction the service inserts a succeeded run whose `evidence` is exactly one item {kind: \"decision\", decision, note, by, at, follow_ups} (`by` is the caller's account and `at` the server clock, never the body's), writes its verdict `verified` with reason `decided_by_arbitrator` and `resolved_by_human` true through the same path the override uses, moves the node to done and releases its dependents. The judge is never called and no validation seat is drawn. There is no party rule: a decision has no producer, so an owner who worked the gate earlier may still decide it. Only a node of type `gate` (else 409 not_a_gate), whose status is pending and runnable (its prerequisites done), active, failed or needs_review (else 409 invalid_transition). When the gate declares `data.options` (a list of strings) the decision must equal one of them (400 invalid_body, the detail names the options). A validation block still open on an earlier run (pending or escalated) is closed as `superseded`, and every earlier block records `superseded_by_decision`. Answers with the run and the frontier after it, as completeRun does. Emits the activity event `graph.gate_decided` with the caller as actor.",
+        "description": "A gate is DECIDED, not judged (docs/VALIDATION_CONTRACT.md §6b). An arbitrator — the graph owner, a tenant admin, or an account or group in the graph's validation `arbitrators` — records the decision, and in ONE transaction the service inserts a succeeded run whose `evidence` is exactly one item {kind: \"decision\", decision, note, by, at, follow_ups} (`by` is the caller's account and `at` the server clock, never the body's), writes its verdict `verified` with reason `decided_by_arbitrator` and `resolved_by_human` true through the same path the override uses, moves the node to done and releases its dependents. HOLDING (enforcer-dag rule 2): when the gate declares `data.proceed` (a non-empty list of strings), a decision not in it is recorded the same way (run, evidence, verdict, fresh rejection budget) but the gate moves to `blocked` instead of done and the run's data carries `proceed: false`: a held gate is off the frontier, its dependents keep waiting, and it is decided again (a new run, one attempt higher) to let them go on. Without `data.proceed` every decision proceeds. The judge is never called and no validation seat is drawn. There is no party rule: a decision has no producer, so an owner who worked the gate earlier may still decide it. Only a node of type `gate` (else 409 not_a_gate), whose status is pending, ready, active, blocked, failed or needs_review (else 409 invalid_transition); a pending, ready or blocked gate whose `not_before` has not come is 409 invalid_transition. In EVERY decidable status the gate's prerequisites must all be done or cancelled, else 409 prerequisites_unmet naming each unfinished one and its status (enforcer-dag rule 1; a reset leaves every node active, and this is what stops a gate being decided ahead of the work it follows). When the gate declares `data.options` (a list of strings) the decision must equal one of them (400 invalid_body, the detail names the options). A validation block still open on an earlier run (pending or escalated) is closed as `superseded`, and every earlier block records `superseded_by_decision`. Answers with the run and the frontier after it, as completeRun does, and `node_status`: done, or blocked when the decision held the gate (the run's data then has `proceed: false`). Emits the activity event `graph.gate_decided` with the caller as actor; its metadata carries `node_status` (done or blocked) and `proceed`, as the feed's `run.finished` does.",
         "tags": [
           "validation"
         ],
@@ -12433,7 +12715,7 @@
             }
           },
           "409": {
-            "description": "not_a_gate | invalid_transition",
+            "description": "not_a_gate | invalid_transition | prerequisites_unmet",
             "content": {
               "application/json": {
                 "schema": {
@@ -14622,7 +14904,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Sets a flag the run's next heartbeat returns as `state: cancel_requested`. This does NOT close the run, and that is the point: closing it would stop the bookkeeping while the agent kept working, which puts two harnesses on one node by a different route. The harness winds down and reports its own outcome. Its lease keeps being extended while it does, so it is not reclaimed mid-cleanup.",
+        "description": "Sets a flag the run's next heartbeat returns as `state: cancel_requested`, and stamps `cancel_requested_at` (the first request only; run reads show both on a running run). The request does not close the run: the harness winds down and reports `cancelled` with error `stopped` (or `stopped: <why>`), which GIVES THE NODE BACK as `ready` — it holds its dependents and is worked again — and so does any `cancelled` report on a run asked to stop (enforcer-dag rule 3). Its lease keeps being extended while it winds down. A worker that ignores the request has one minute (dag.CancelGrace): after that its next heartbeat closes the run as `cancelled` with error `cancel_ignored`, gives the node back and answers `finished`, and a claim of its lapsed node does the same instead of `abandoned`. Nothing sweeps in the background.",
         "tags": [
           "runs"
         ],
@@ -15190,7 +15472,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Tells the graph this harness is still alive, pushing the node's lease out by the node's (or graph's) lease seconds. THE RESPONSE IS A CONTROL CHANNEL: `state` is `ok` to keep working, `cancel_requested` if someone asked this work to stop, `reclaimed` if the lease already lapsed and another harness now owns the node (stop — this run's completion will be refused), or `finished` if the run already ended. A long-running agent should heartbeat well inside its lease; a harness that stops heartbeating has its node returned to the frontier rather than stalling the plan forever.",
+        "description": "Tells the graph this harness is still alive, pushing the node's lease out by the node's (or graph's) lease seconds. THE RESPONSE IS A CONTROL CHANNEL: `state` is `ok` to keep working, `cancel_requested` if someone asked this work to stop, `reclaimed` if the lease already lapsed and another harness now owns the node (stop — this run's completion will be refused), or `finished` if the run already ended. A run asked to stop one minute ago or more (dag.CancelGrace) that still heartbeats is closed by this call as `cancelled` with error `cancel_ignored`, its node given back as `ready`, and the answer is `finished`. A long-running agent should heartbeat well inside its lease; a harness that stops heartbeating has its node returned to the frontier rather than stalling the plan forever.",
         "tags": [
           "runs"
         ],
@@ -18755,7 +19037,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Applies one action to one item in ONE tenant transaction and records who did it. Observation review: `keep` (clears the flag), `merge` (archives the duplicate under `into`, default its suspected original), `discard` (archives it). Contradiction: `keep_a` / `keep_b` (archives the other side), `keep_both` (records the pair as reviewed, archives nothing). Verdict: `accept` (the verdict stands; the worker stops re-judging it), `rejudge` (the verdict goes back to unverified and the worker judges the run afresh; the node is not moved; refused with 400 `invalid_action` when the run is not its node's latest attempt, since a superseded verdict can no longer move the node). Pending verdict (`verdict_pending`, requires graph admin): `approve` (the verdict stands as decided by a person; a `verifying` node moves to done and its dependents are released) or `reject` (the verdict becomes `rejected`; the node moves to failed for a retry); both write the verdict and the resolution in one transaction. Output uncertain: `dismiss` (the entry is stamped `dismissed: true` with who and when, and leaves the queue; the value stays null). Route undecided: `approve` with `profile_id` (the node is routed to that profile, method `arbitrator`, decided by the caller; 404 agent_profile_not_found when it is not an enabled profile visible to the graph, 409 route_profile_excluded when a rejected run this epoch excludes it) or `reject` (the node stays claimable, unrouted); on a graph with a validation config this is an arbitrator's call and never a worker of an earlier attempt's (self_judgment_forbidden), else graph editor. Low-confidence rejection (`low_confidence_rejection`): `approve` (the node moves to done), `reject` (the node moves to failed and the rejection counts toward max_rejections) or `rejudge`. Rejections exhausted (migration 090; the node's gate rejections this epoch reached approval.max_rejections and it is `needs_review`, claimable by no one): `retry` (requires graph admin; the node returns to `failed` with a fresh budget of max_rejections and is claimable again) or `approve` (requires graph admin; the latest rejected verdict is re-applied as verified by a person, the node moves to done and the counter restarts). A `verdict_rejected` item likewise takes `approve` (graph admin; same effect, refused on a superseded attempt). To abandon the work instead, PATCH the node's status to done or cancelled (also graph admin from needs_review). A2A input required (graph editor): `reply` with `text` (the bridge sends it as a message on the remote task and the run goes on) or `fail` (the bridge cancels the remote task and fails the run). A second resolve of the same item is 409 `already_resolved`; an action outside the item's kind is 400 `invalid_action`; `merge` with an `into` that is not an observation on the same node is 400 `invalid_body`. Every resolution emits one activity event with the caller as actor. Never calls the judgment service. Verdict review on an `unverified` run that HOLDS its node in `verifying` (gate): `approve` writes the verdict `verified` and moves the node to done, `reject` writes `rejected` and moves it to failed, `rejudge` asks the worker again; `accept` is refused there (400 invalid_action) because it would record a resolution and leave the node held for good. On an unverified run whose node is not held, `approve`/`reject` are refused and `accept` / `rejudge` apply. A prior `accept` on a held run is not final: the item may be resolved again with an action that releases. Override (validation-v1 §6a; item `run:<run_id>` of a run whose validation the vote DECIDED, accepted or rejected): an arbitrator — owner, tenant admin or an arbitrators grant, never a party to the run (self_judgment_forbidden) — overturns the decision with a required `note` (400 missing_field otherwise): accepted becomes rejected (verdict rejected, reason overridden_by_arbitrator; the node moves to failed) and rejected becomes accepted (verdict verified; the node moves to done); both verdicts and the run's validation carry decided_by `arbitrator`, and the validation records `override` {by, at, note, from}. A pending or escalated validation is 409 validation_not_decided (an escalated run takes approve / reject); a superseded attempt is 400 invalid_action.",
+        "description": "Applies one action to one item in ONE tenant transaction and records who did it. Observation review: `keep` (clears the flag), `merge` (archives the duplicate under `into`, default its suspected original), `discard` (archives it). Contradiction: `keep_a` / `keep_b` (archives the other side), `keep_both` (records the pair as reviewed, archives nothing). Verdict: `accept` (the verdict stands; the worker stops re-judging it), `rejudge` (the verdict goes back to unverified and the worker judges the run afresh; the node is not moved; refused with 400 `invalid_action` when the run is not its node's latest attempt, since a superseded verdict can no longer move the node). Pending verdict (`verdict_pending`, requires graph admin): `approve` (the verdict stands as decided by a person; a `verifying` node moves to done and its dependents are released) or `reject` (the verdict becomes `rejected`; the node moves to failed for a retry); both write the verdict and the resolution in one transaction. Output uncertain: `dismiss` (the entry is stamped `dismissed: true` with who and when, and leaves the queue; the value stays null). Route undecided: `approve` with `profile_id` (the node is routed to that profile, method `arbitrator`, decided by the caller; 404 agent_profile_not_found when it is not an enabled profile visible to the graph, 409 route_profile_excluded when a rejected run this epoch excludes it) or `reject` (the node stays claimable, unrouted); on a graph with a validation config this is an arbitrator's call and never a worker of an earlier attempt's (self_judgment_forbidden), else graph editor. Low-confidence rejection (`low_confidence_rejection`): `approve` (the node moves to done), `reject` (the node moves to failed and the rejection counts toward max_rejections) or `rejudge`. Rejections exhausted (migration 090; the node's gate rejections this epoch reached approval.max_rejections and it is `needs_review`, claimable by no one): `retry` (requires graph admin; the node returns to `failed` with a fresh budget of max_rejections and is claimable again) or `approve` (requires graph admin; the latest rejected verdict is re-applied as verified by a person, the node moves to done and the counter restarts). Approve of a rejections_exhausted item needs the node's latest attempt to have succeeded in its current epoch, else 409 invalid_transition (retry instead); the item also stands for a node held by its failure cap (approval.max_failures, migration 177), with rejections.failures / max_failures. A `verdict_rejected` item likewise takes `approve` (graph admin; same effect, refused on a superseded attempt) and `reject` (graph admin: the person agrees with the judge; the verdict stays rejected with reason rejected_by_human, and a node that is done moves to failed with failure_reason verification_rejected, or needs_review at a cap). To abandon the work instead, PATCH the node's status to done or cancelled (also graph admin from needs_review). A2A input required (graph editor): `reply` with `text` (the bridge sends it as a message on the remote task and the run goes on) or `fail` (the bridge cancels the remote task and fails the run). A second resolve of the same item is 409 `already_resolved`; an action outside the item's kind is 400 `invalid_action`; `merge` with an `into` that is not an observation on the same node is 400 `invalid_body`. Every resolution emits one activity event with the caller as actor. Never calls the judgment service. Verdict review on an `unverified` run that HOLDS its node in `verifying` (gate): `approve` writes the verdict `verified` and moves the node to done, `reject` writes `rejected` and moves it to failed, `rejudge` asks the worker again; `accept` is refused there (400 invalid_action) because it would record a resolution and leave the node held for good. On an unverified run whose node is not held, `approve`/`reject` are refused and `accept` / `rejudge` apply. A prior `accept` on a held run is not final: the item may be resolved again with an action that releases. Override (validation-v1 §6a; item `run:<run_id>` of a run whose validation the vote DECIDED, accepted or rejected): an arbitrator — owner, tenant admin or an arbitrators grant, never a party to the run (self_judgment_forbidden) — overturns the decision with a required `note` (400 missing_field otherwise): accepted becomes rejected (verdict rejected, reason overridden_by_arbitrator; the node moves to failed) and rejected becomes accepted (verdict verified; the node moves to done); both verdicts and the run's validation carry decided_by `arbitrator`, and the validation records `override` {by, at, note, from}. A pending or escalated validation is 409 validation_not_decided (an escalated run takes approve / reject); a superseded attempt is 400 invalid_action.",
         "tags": [
           "review"
         ],
@@ -29611,6 +29893,11 @@
               }
             ]
           },
+          "max_failures": {
+            "description": "MaxFailures, 1..20: failed reports a node may take in one epoch before\nit needs review, under every policy (a report with error `stopped`, a\ncancelled or abandoned run never counts). Default 3.",
+            "type": "integer",
+            "example": 3
+          },
           "max_rejections": {
             "description": "MaxRejections, 1..20: gate rejections a node may take in one epoch\nbefore it needs review (not claimable; a person resolves it). Default 3.",
             "type": "integer",
@@ -29719,6 +30006,130 @@
           "passed": {
             "type": "boolean",
             "example": true
+          }
+        }
+      },
+      "enforcer-graph_internal_graphimport.DocNode": {
+        "type": "object",
+        "properties": {
+          "assignee_group_slug": {
+            "description": "AssigneeGroupSlug assigns the node to a group (contract §10); a slug,\nnever an account id.",
+            "type": "string",
+            "example": "release-team"
+          },
+          "assignment_mode": {
+            "description": "AssignmentMode is advisory (omit or advisory) or required. required\nneeds assignee_group_slug. A document has no account id.",
+            "type": "string",
+            "enum": [
+              "advisory",
+              "required"
+            ],
+            "example": "required"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "description": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "example": "pass-1-read"
+          },
+          "links": {
+            "description": "Links carries every OTHER outgoing relation, keyed by edge type — a\nknowledge graph's 'cites' or 'relates_to'. Also from this node outwards,\nso it cannot be inverted either.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "requires": {
+            "description": "Requires lists the node keys this node depends on. Reads as\n\"pass-1-read requires pass-0-schema\".",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "example": "task"
+          }
+        }
+      },
+      "enforcer-graph_internal_graphimport.Document": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "dependency_edge_type": {
+            "description": "DependencyEdgeType names the scheduling relation and defaults to\n'requires'. It is what `requires:` on a node becomes.",
+            "type": "string",
+            "example": "requires"
+          },
+          "description": {
+            "type": "string"
+          },
+          "lifecycle": {
+            "description": "Lifecycle is \"terminal\" (the default: the graph completes once per\nepoch) or \"open\" (it never completes). Anything else is 400\ninvalid_lifecycle.",
+            "type": "string",
+            "enum": [
+              "terminal",
+              "open"
+            ],
+            "example": "terminal"
+          },
+          "loop": {
+            "description": "Loop, when present, is set on the built graph exactly as PUT\n/graphs/{graphId}/loop would set it, with the importer as set_by. A\nset_by in the document is refused. on=completion with lifecycle open is\n400 loop_requires_terminal.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/enforcer-graph_internal_replay.LoopSpec"
+              }
+            ]
+          },
+          "mode": {
+            "description": "Mode defaults to dag. 'graph' permits cycles, for a knowledge graph where\nthey are natural.",
+            "type": "string",
+            "enum": [
+              "dag",
+              "graph"
+            ],
+            "example": "dag"
+          },
+          "name": {
+            "type": "string",
+            "example": "Release plan"
+          },
+          "node_defaults": {
+            "description": "NodeDefaults is the built graph's per-node-type defaults (migration\n092; the shape PATCH /graphs/{graphId} takes). The document's nodes get\ntheir type's defaults for every field they omit.",
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/enforcer-graph_internal_graphimport.DocNode"
+            }
+          },
+          "slug": {
+            "type": "string",
+            "example": "release-plan"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "private",
+              "tenant"
+            ],
+            "example": "private"
           }
         }
       },
@@ -30627,6 +31038,15 @@
               "$ref": "#/components/schemas/enforcer-graph_internal_runs.FrontierNode"
             }
           },
+          "given_back": {
+            "description": "GivenBack is true when a cancelled report handed the node back as ready\n(dag.ReportGivesBack): it holds what requires it and is worked again.",
+            "type": "boolean"
+          },
+          "node_status": {
+            "description": "NodeStatus is where this answer left the node. On POST /decide `done`,\nor `blocked` when the decision held the gate (enforcer-dag rule 2). On a\nreport: done, verifying, failed, needs_review (a cap reached),\ncancelled, or ready when it gave the node back (rule 3), after any\nverdict this request waited for. Absent on a repeated report.",
+            "type": "string",
+            "example": "done"
+          },
           "success": {
             "type": "boolean",
             "example": true
@@ -30675,6 +31095,14 @@
           "attempt": {
             "type": "integer",
             "example": 3
+          },
+          "cancel_requested": {
+            "description": "CancelRequested and CancelRequestedAt are present on a RUNNING run only\n(absent once it ended): whether someone asked it to stop\n(POST .../cancel-request) and when (migration 176). A worker with no\nheartbeat hook polls these; past dag.CancelGrace (one minute) the run is\nclosed for it as cancelled/cancel_ignored at its next heartbeat or claim.",
+            "type": "boolean",
+            "example": false
+          },
+          "cancel_requested_at": {
+            "type": "string"
           },
           "client": {
             "description": "Client is the X-Graph-Client the harness sent (migration 089), e.g.\n`enforcer-graph-plugin/0.14.0; hooks=on`. Null when no request of this\nrun carried the header - never a fabricated value.",
@@ -31604,6 +32032,31 @@
           }
         }
       },
+      "internal_a2a.ExtendedAgentCard": {
+        "type": "object",
+        "properties": {
+          "card": {
+            "$ref": "#/components/schemas/internal_a2a.AgentCard"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/internal_a2a.ExtendedCardMetadata"
+          }
+        }
+      },
+      "internal_a2a.ExtendedCardMetadata": {
+        "type": "object",
+        "properties": {
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tenant_id": {
+            "type": "string"
+          }
+        }
+      },
       "internal_a2a.FilePart": {
         "type": "object",
         "properties": {
@@ -31754,6 +32207,36 @@
             "type": "string",
             "example": "https://hooks.example.com/a2a"
           }
+        }
+      },
+      "internal_a2a.RPCErrorObj": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "integer",
+            "example": -32601
+          },
+          "data": {},
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "internal_a2a.RPCResponse": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/internal_a2a.RPCErrorObj"
+          },
+          "id": {
+            "type": "string",
+            "example": "1"
+          },
+          "jsonrpc": {
+            "type": "string",
+            "example": "2.0"
+          },
+          "result": {}
         }
       },
       "internal_a2a.SendConfiguration": {
@@ -32653,6 +33136,115 @@
           }
         }
       },
+      "internal_apply.ApplyData": {
+        "type": "object",
+        "properties": {
+          "applied": {
+            "description": "Applied is false for a dry run.",
+            "type": "boolean",
+            "example": true
+          },
+          "document_hash": {
+            "description": "DocumentHash is the hash of the live document after the apply (for a\ndry run: what it would be).",
+            "type": "string",
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/internal_apply.Summary"
+          }
+        }
+      },
+      "internal_apply.ApplyRequest": {
+        "type": "object",
+        "required": [
+          "document"
+        ],
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/enforcer-graph_internal_graphimport.Document"
+          },
+          "dry_run": {
+            "description": "DryRun does everything, answers the summary and hash, then rolls back.",
+            "type": "boolean",
+            "example": false
+          },
+          "expected_hash": {
+            "description": "ExpectedHash, when present, must equal the document_hash of the graph's\nCURRENT export (GET /graphs/{graphId}/document), else 409\ndocument_changed.",
+            "type": "string",
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          }
+        }
+      },
+      "internal_apply.ApplyResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/internal_apply.ApplyData"
+          },
+          "success": {
+            "type": "boolean",
+            "example": true
+          }
+        }
+      },
+      "internal_apply.ConflictData": {
+        "type": "object",
+        "properties": {
+          "document_hash": {
+            "type": "string"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "internal_apply.ConflictResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/internal_apply.ConflictData"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string",
+            "example": "node_busy"
+          }
+        }
+      },
+      "internal_apply.Summary": {
+        "type": "object",
+        "properties": {
+          "edges_added": {
+            "type": "integer",
+            "example": 3
+          },
+          "edges_deleted": {
+            "type": "integer",
+            "example": 1
+          },
+          "nodes_added": {
+            "type": "integer",
+            "example": 2
+          },
+          "nodes_archived": {
+            "type": "integer",
+            "example": 1
+          },
+          "nodes_restored": {
+            "type": "integer",
+            "example": 0
+          },
+          "nodes_updated": {
+            "type": "integer",
+            "example": 5
+          }
+        }
+      },
       "internal_contextpack.ContextResponse": {
         "type": "object",
         "properties": {
@@ -33207,6 +33799,34 @@
           }
         }
       },
+      "internal_graphdoc.DocumentData": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/enforcer-graph_internal_graphimport.Document"
+          },
+          "document_hash": {
+            "type": "string",
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "node_count": {
+            "type": "integer",
+            "example": 12
+          }
+        }
+      },
+      "internal_graphdoc.DocumentResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/internal_graphdoc.DocumentData"
+          },
+          "success": {
+            "type": "boolean",
+            "example": true
+          }
+        }
+      },
       "internal_graphfiles.CompleteUploadRequest": {
         "type": "object",
         "required": [
@@ -33601,6 +34221,99 @@
           "success": {
             "type": "boolean",
             "example": true
+          }
+        }
+      },
+      "internal_graphimport.ValidateError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "invalid_body",
+              "invalid_lifecycle",
+              "loop_requires_terminal",
+              "acceptance_lint"
+            ],
+            "example": "invalid_body"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "internal_graphimport.ValidateLint": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "no_command",
+              "no_quoted_literal",
+              "vague_phrase",
+              "duplicate",
+              "too_long",
+              "acceptance_missing",
+              "placeholder",
+              "shell_in_line",
+              "tail_ok"
+            ],
+            "example": "no_command"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "example": 0
+          },
+          "line": {
+            "type": "string"
+          },
+          "node_key": {
+            "type": "string",
+            "example": "pass-1-read"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "example": "warning"
+          }
+        }
+      },
+      "internal_graphimport.ValidateResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/internal_graphimport.ValidateResult"
+          },
+          "success": {
+            "type": "boolean",
+            "example": true
+          }
+        }
+      },
+      "internal_graphimport.ValidateResult": {
+        "type": "object",
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/internal_graphimport.ValidateError"
+            }
+          },
+          "lint": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/internal_graphimport.ValidateLint"
+            }
+          },
+          "valid": {
+            "description": "Valid is false when errors is not empty or a lint entry has severity\nerror; warnings never make it false.",
+            "type": "boolean"
           }
         }
       },
@@ -34195,12 +34908,12 @@
             "example": "active"
           },
           "token": {
-            "description": "Token is the guest's credential (a v3 portal link). Shown once; never log it.",
+            "description": "Token is the guest's credential (a v3 portal link). Shown once; never log it.\nEmpty when the person already signs in to this workspace: no credential\nfor someone else's account is handed to the link's maker.",
             "type": "string",
             "example": "pt_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
           },
           "url": {
-            "description": "URL is GRAPH_INVITE_URL_BASE + /gvnr/g#<token>: the token rides in the\nfragment, which no browser sends to a server.",
+            "description": "URL is GRAPH_INVITE_URL_BASE + /gvnr/g#<token>: the token rides in the\nfragment, which no browser sends to a server. Empty with token.",
             "type": "string",
             "example": "https://app.instruxi.dev/gvnr/g#pt_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
           }
@@ -35751,6 +36464,11 @@
             "description": "Gates is gate nodes waiting for a decision (looking_for_work).",
             "type": "integer",
             "example": 1
+          },
+          "held": {
+            "description": "Held is the live nodes nothing can run until a person answers: the\nsame set as GET /frontier's `held` (enforcer-dag rule 5): needs_review,\na gate held by its decision, an open node_over_cap item.",
+            "type": "integer",
+            "example": 0
           },
           "needs_me": {
             "description": "NeedsMe is everything waiting on the caller on this plan.",
@@ -44943,6 +45661,14 @@
             "type": "integer",
             "example": 3
           },
+          "cancel_requested": {
+            "description": "CancelRequested and CancelRequestedAt are present on a RUNNING run only\n(absent once it ended): whether someone asked it to stop\n(POST .../cancel-request) and when (migration 176). A worker with no\nheartbeat hook polls these; past dag.CancelGrace (one minute) the run is\nclosed for it as cancelled/cancel_ignored at its next heartbeat or claim.",
+            "type": "boolean",
+            "example": false
+          },
+          "cancel_requested_at": {
+            "type": "string"
+          },
           "client": {
             "description": "Client is the X-Graph-Client the harness sent (migration 089), e.g.\n`enforcer-graph-plugin/0.14.0; hooks=on`. Null when no request of this\nrun carried the header - never a fabricated value.",
             "type": "string",
@@ -45898,6 +46624,15 @@
             "type": "integer",
             "example": 1
           },
+          "failures": {
+            "description": "Failures is the failed reports counted this epoch (dag.CountFailures);\nMaxFailures the cap in force (approval.max_failures, graph over\ntenant, default 3; migration 177). Either cap holds the node.",
+            "type": "integer",
+            "example": 0
+          },
+          "max_failures": {
+            "type": "integer",
+            "example": 3
+          },
           "max_rejections": {
             "type": "integer",
             "example": 3
@@ -46535,7 +47270,7 @@
             }
           },
           "remaining": {
-            "description": "Remaining is how many frontier nodes were left unclaimed, so a caller can\ndecide whether to come back immediately or wait. It is a SNAPSHOT — another\nharness may take them first — and is deliberately advisory.",
+            "description": "Remaining is how many claimable frontier nodes were left unclaimed, so a\ncaller can decide whether to come back immediately or wait. A gate on the\nfrontier is not counted: a person decides it, no claim takes it. It is a SNAPSHOT — another\nharness may take them first — and is deliberately advisory.",
             "type": "integer",
             "example": 2
           },
@@ -46818,6 +47553,15 @@
             "items": {
               "$ref": "#/components/schemas/internal_runs.FrontierNode"
             }
+          },
+          "given_back": {
+            "description": "GivenBack is true when a cancelled report handed the node back as ready\n(dag.ReportGivesBack): it holds what requires it and is worked again.",
+            "type": "boolean"
+          },
+          "node_status": {
+            "description": "NodeStatus is where this answer left the node. On POST /decide `done`,\nor `blocked` when the decision held the gate (enforcer-dag rule 2). On a\nreport: done, verifying, failed, needs_review (a cap reached),\ncancelled, or ready when it gave the node back (rule 3), after any\nverdict this request waited for. Absent on a repeated report.",
+            "type": "string",
+            "example": "done"
           },
           "success": {
             "type": "boolean",
@@ -47357,6 +48101,14 @@
             "type": "integer",
             "example": 3
           },
+          "cancel_requested": {
+            "description": "CancelRequested and CancelRequestedAt are present on a RUNNING run only\n(absent once it ended): whether someone asked it to stop\n(POST .../cancel-request) and when (migration 176). A worker with no\nheartbeat hook polls these; past dag.CancelGrace (one minute) the run is\nclosed for it as cancelled/cancel_ignored at its next heartbeat or claim.",
+            "type": "boolean",
+            "example": false
+          },
+          "cancel_requested_at": {
+            "type": "string"
+          },
           "client": {
             "description": "Client is the X-Graph-Client the harness sent (migration 089), e.g.\n`enforcer-graph-plugin/0.14.0; hooks=on`. Null when no request of this\nrun carried the header - never a fabricated value.",
             "type": "string",
@@ -47557,6 +48309,15 @@
         "properties": {
           "data": {
             "$ref": "#/components/schemas/internal_runs.Run"
+          },
+          "given_back": {
+            "description": "GivenBack is true when a cancelled report handed the node back as ready\n(error stopped or cancel_ignored, or the run was asked to stop;\ndag.ReportGivesBack): it holds what requires it and is worked again.",
+            "type": "boolean"
+          },
+          "node_status": {
+            "description": "NodeStatus is where this report left the node (enforcer-dag\nDecideReport): done, verifying, failed, needs_review (a cap reached),\ncancelled, or ready when the report gave the node back. Absent on a\nrepeated report.",
+            "type": "string",
+            "example": "done"
           },
           "success": {
             "type": "boolean",
@@ -48703,6 +49464,13 @@
               "$ref": "#/components/schemas/internal_traverse.NodeView"
             }
           },
+          "held": {
+            "description": "Held lists the live nodes nothing can run until a person answers\n(enforcer-dag rule 5, dag.HeldForPerson), in claim order: a node in\nneeds_review, a node with an open node_over_cap item, a gate held by\nits decision. Always present; `[]` when none. An empty Data and\nWaiting, nothing running or verifying, and a non-empty Held means the\ngraph waits for a person, not that it is complete. Not narrowed by\n`for`.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/internal_traverse.HeldNode"
+            }
+          },
           "success": {
             "type": "boolean",
             "example": true
@@ -48774,6 +49542,29 @@
           },
           "slug": {
             "type": "string"
+          }
+        }
+      },
+      "internal_traverse.HeldNode": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "example": "approve"
+          },
+          "node_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "why": {
+            "description": "Why: needs_review (the node waits in review), gate_held (a gate held by\nits decision: decide it again), over_cap (a run went over the graph's\nnode_caps: resolve its node_over_cap review item).",
+            "type": "string",
+            "enum": [
+              "needs_review",
+              "gate_held",
+              "over_cap"
+            ],
+            "example": "gate_held"
           }
         }
       },
@@ -49213,6 +50004,11 @@
       "internal_upstream.Prerequisite": {
         "type": "object",
         "properties": {
+          "decision": {
+            "description": "Decision is, for a gate, the decision it stands on in the graph's\ncurrent epoch (dag.GateDecisionOf over the run in Run: a run the decide\nroute wrote); absent for any other node and for a gate not decided\nthis epoch (enforcer-dag rule 2).",
+            "type": "string",
+            "example": "yes"
+          },
           "distance": {
             "description": "Distance is the fewest hops from the node the bundle is for.",
             "type": "integer",
