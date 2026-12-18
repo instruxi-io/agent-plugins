@@ -100,17 +100,29 @@ test('usage is attached from the transcript', async () => {
       timestamp: ts,
       message: { id, model: 'm1', usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 2, cache_creation_input_tokens: 1 }, content: [] },
     });
-  writeFileSync(tp, [line('a', '2025-12-31T00:00:00Z'), line('b', '2026-01-02T00:00:00Z'), line('b', '2026-01-02T00:00:01Z')].join('\n'));
+  const prompt = (ts) => JSON.stringify({ type: 'user', timestamp: ts, message: { role: 'user', content: 'work the next node' } });
+  // an earlier step's work in the same session (z), this step's prompt, its first request before the claim (a), a turn after (b)
+  writeFileSync(
+    tp,
+    [
+      prompt('2025-12-30T00:00:00Z'),
+      line('z', '2025-12-30T00:00:01Z'),
+      prompt('2025-12-31T00:00:00Z'),
+      line('a', '2025-12-31T00:00:01Z'),
+      line('b', '2026-01-02T00:00:00Z'),
+      line('b', '2026-01-02T00:00:01Z'),
+    ].join('\n'),
+  );
   appendEvidence(sid, { kind: 'command', cmd: 'cat f', exit: 0, output: 'o', _run: 'r1' });
   const out = await attachEvidence({ ...rep(sid), transcript_path: tp }, {});
   const a = ui(out);
   assert.equal(a.data.usage.model, 'm1');
-  assert.equal(a.data.usage.messages, 1); // only since the claim, deduped by message id
-  assert.equal(a.usage.input_tokens, 10);
+  assert.equal(a.data.usage.messages, 1); // turns only since the claim, deduped by message id
+  assert.equal(a.usage.input_tokens, 20); // spend from this step's prompt: a and b, not the earlier step's z
   assert.equal(a.usage.model, 'm1');
   // a heartbeat gets the typed field only
   const hb = await attachEvidence({ session_id: sid, tool_name: HEARTBEAT, transcript_path: tp, tool_input: { graph: 'g' } }, {});
-  assert.equal(ui(hb).usage.input_tokens, 10);
+  assert.equal(ui(hb).usage.input_tokens, 20);
   assert.equal(ui(hb).data, undefined);
 });
 
