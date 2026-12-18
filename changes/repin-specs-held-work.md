@@ -1,0 +1,1 @@
+- The embedded API specs are re-pinned to each service's default branch (graph cb1b8642, v3 cf122607, files a2d20bb7, governance 85480c61, MCP manifest 3e29441e) and the generated types regenerated: the hosted frontier `held` and the held-work fields are now in the pinned spec, and the two `held` drift entries are removed.
