@@ -55,11 +55,11 @@ test('meter: turns count the responses after the claim, each once, whatever bloc
   assert.equal(u.model, MODEL);
   assert.deepEqual(
     [u.input_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens, u.output_tokens],
-    [30, 3000, 300, 1200],
-    'the claiming response is not counted',
+    [35, 3000, 300, 1209],
+    'the claiming response is no turn, but what it cost is part of the step',
   );
   // Sonnet 5.5 (lib/governor/core/policy.mjs): $2 in, $10 out, cache read $0.10, a cache write 1.25x input
-  const want = (30 * 2 + 1200 * 10 + 3000 * 0.1 + 300 * 2 * 1.25) / 1e6;
+  const want = (35 * 2 + 1209 * 10 + 3000 * 0.1 + 300 * 2 * 1.25) / 1e6;
   assert.ok(Math.abs(u.cost_usd - want) < 1e-6, `${u.cost_usd} vs ${want}`);
   assert.equal(u.source, 'reported');
 });
@@ -68,7 +68,9 @@ test('meter: reads forward only, a half-written line waits, and a second claim s
   const p = join(tmp(), 's.jsonl');
   writeFileSync(p, lines(claim()));
   const m = new StreamMeter(p);
-  assert.equal(m.poll().usage(), null, 'claimed, no turn yet');
+  const first = m.poll().usage();
+  assert.equal(first.turns, undefined, 'claimed, no turn yet');
+  assert.equal(first.input_tokens, 5, 'the claiming response is spent');
   const t1 = lines(turn(1));
   appendFileSync(p, t1.slice(0, 40));
   assert.equal(m.poll().turns, 0, 'half a line is not read');
@@ -93,7 +95,8 @@ test('meter: no cost_usd on an endpoint route (a self-hosted model has no price)
   assert.ok(!('cost_usd' in u));
   const q = join(tmp(), 's.jsonl');
   const bare = turn(1).map((e) => (e.message?.model ? { ...e, message: { ...e.message, model: undefined } } : e));
-  writeFileSync(q, lines([...claim(), ...bare]));
+  const bareClaim = claim().map((e) => (e.message?.model ? { ...e, message: { ...e.message, model: undefined } } : e));
+  writeFileSync(q, lines([...bareClaim, ...bare]));
   assert.equal(new StreamMeter(q).poll().usage(), null);
   assert.equal(new StreamMeter(q).poll().usage({ model: 'qwen3.8' }).model, 'qwen3.8');
 });
@@ -107,6 +110,87 @@ test('meter: the recorded claude e2e stream (11 turns after its claim, reported)
   assert.equal(u.turns, 11);
   assert.equal(typeof u.cost_usd, 'number');
   assert.ok(u.cost_usd > 0);
+});
+
+// a cold launch's first request, before the claim: the whole system prompt written to the cache (the e2e of 2026-12-18:
+// $0.082 of a $0.112 step, missing from the run's reported usage)
+const cold = () => ({
+  type: 'assistant',
+  message: {
+    id: 'msg_cold',
+    model: MODEL,
+    content: [{ type: 'text', text: 'Taking the next node.' }],
+    usage: { input_tokens: 3, cache_creation_input_tokens: 20000, cache_read_input_tokens: 0, output_tokens: 8 },
+  },
+});
+
+test('meter: a cold launch reports what the request before the claim cost; turns still count from the claim', () => {
+  const p = join(tmp(), 's.jsonl');
+  const [init, ...rest] = claim();
+  writeFileSync(p, lines([init, cold(), ...rest, ...turn(1)]));
+  const u = new StreamMeter(p).poll().usage();
+  assert.equal(u.turns, 1, 'neither the cold request nor the claim is a turn');
+  assert.equal(u.cache_creation_input_tokens, 20000 + 100);
+  // the cold request alone: 20000 cache-write tokens at 1.25x $2/M = $0.05
+  assert.ok(u.cost_usd > 0.05, `${u.cost_usd}`);
+  assert.deepEqual(claudeRunUsage(p), u, 'the usage posted after exit counts the same');
+});
+
+test("meter: a second run in one stream spends from the first run's report, not from the launch", () => {
+  const p = join(tmp(), 's.jsonl');
+  const RUN2 = '1f6c2a1e-6b7d-4c3e-9a8b-1d2e3f4a5b6c';
+  const report = {
+    type: 'assistant',
+    message: {
+      id: 'msg_rep',
+      model: MODEL,
+      content: [{ type: 'tool_use', id: 't-rep', name: 'mcp__enforcer__graph_report', input: {} }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+  };
+  const again = claim().slice(1);
+  again[0].message.id = 'msg_claim2';
+  again[0].message.content[0].id = 't-claim2';
+  again[1].message.content[0].tool_use_id = 't-claim2';
+  again[1].message.content[0].content[0].text = JSON.stringify({ run: { run_id: RUN2 } });
+  const [init, ...rest] = claim();
+  writeFileSync(p, lines([init, cold(), ...rest, ...turn(1), report, ...again, ...turn(2)]));
+  const m = new StreamMeter(p).poll();
+  assert.equal(m.runId, RUN2);
+  const u = m.usage();
+  assert.equal(u.turns, 1);
+  assert.equal(u.cache_creation_input_tokens, 100, "the first run's cold request is not the second run's");
+  assert.equal(u.input_tokens, 5 + 10, 'its own claim and turn');
+});
+
+test("hook: a cold launch counts from the launch prompt; a warm session from this step's prompt, not the earlier step", () => {
+  const at = (s) => `2026-12-17T10:00:${String(s).padStart(2, '0')}.000Z`;
+  const prompt = (text, ts) => ({ type: 'user', timestamp: ts, message: { role: 'user', content: text } });
+  const step = (n, t0) => {
+    const c = claim().slice(1);
+    c[0].message.id = `msg_claim${n}`;
+    const t = turn(`${n}`).filter((e) => e.type === 'assistant');
+    return [
+      { ...cold(), message: { ...cold().message, id: `msg_cold${n}` }, timestamp: at(t0 + 1) },
+      { ...c[0], timestamp: at(t0 + 2) },
+      { type: 'user', timestamp: at(t0 + 3), message: { content: [{ type: 'tool_result', tool_use_id: 't-claim', content: 'claimed' }] } },
+      ...t.map((e) => ({ ...e, timestamp: at(t0 + 4) })),
+    ];
+  };
+  const p = join(tmp(), 't.jsonl');
+  // cold: the launch prompt, the cold request, the claim (claimed_at after it), one turn
+  writeFileSync(p, lines([prompt('Work node a', at(0)), ...step('a', 0)]));
+  const coldUse = typedUsage(transcriptUsage(p, at(3), {}));
+  assert.equal(coldUse.turns, 1);
+  assert.equal(coldUse.cache_creation_input_tokens, 20000 + 100, 'the request before the claim is counted');
+  // warm: the same session resumed for node b; its transcript holds node a's work before b's prompt
+  writeFileSync(p, lines([prompt('Work node a', at(0)), ...step('a', 0), prompt('Work node b', at(20)), ...step('b', 20)]));
+  const warm = typedUsage(transcriptUsage(p, at(23), {}));
+  assert.deepEqual(warm, coldUse, "node a's work is not node b's");
+  // a hook's note or a tool result is not a prompt: the step still starts at b's prompt
+  const meta = { type: 'user', isMeta: true, timestamp: at(21), message: { content: 'reminder' } };
+  writeFileSync(p, lines([prompt('Work node a', at(0)), ...step('a', 0), prompt('Work node b', at(20)), meta, ...step('b', 20)]));
+  assert.deepEqual(typedUsage(transcriptUsage(p, at(23), {})), coldUse);
 });
 
 test('the heartbeat hook sends turns and cost_usd, counted as the dispatcher counts them', () => {

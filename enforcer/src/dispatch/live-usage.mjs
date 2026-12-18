@@ -7,11 +7,14 @@
 // so a short step runs well past its cap before the graph hears of it. The dispatcher reads the stream instead: it
 // grows with every model response whatever the worker's hooks do.
 //
-// A StreamMeter reads the stream forward from where it last stopped (a long stream is never re-read), and counts from
-// the worker's claim: the run's turns are the model responses after the claim card came back, each counted once (Claude
-// Code writes one stream line per content block), and its tokens and dollars are those responses', tallied exactly as
-// the graph hooks tally a transcript (UsageTally), so the dispatcher's figures and the hooks' agree. A second claim in
-// the same stream starts the count again.
+// A StreamMeter reads the stream forward from where it last stopped (a long stream is never re-read). A run's tokens
+// and dollars are everything the worker spent on its step: from the launch (a stream is one launch, and a resumed warm
+// session's stream starts at this step's prompt, so an earlier step's work is not in it), including the first model
+// request before the claim, which writes the whole system prompt to the cache and is most of a short step's bill. Its
+// turns are the model responses after the claim card came back, so the claiming response does not eat a step's turn
+// cap. Each response counts once (Claude Code writes one stream line per content block), tallied exactly as the graph
+// hooks tally a transcript (UsageTally, transcriptUsage), so the dispatcher's figures and the hooks' agree. A second
+// claim in the same stream starts the count again: its spend from the previous run's report, its turns from its claim.
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { UsageTally, typedUsage } from '../graph/hooks/common.mjs';
 import { claimedRun, toolText } from './card.mjs';
@@ -27,7 +30,9 @@ export class StreamMeter {
     this.claims = new Set();
     this.runId = null;
     this.reported = false;
-    this.tally = null;
+    this.tally = null; // the run's turns: responses after its claim
+    this.spend = null; // the run's tokens and dollars: from the launch, or from the previous run's report
+    this.pending = new UsageTally(); // responses not yet in a run's spend
   }
 
   /** Read what the stream gained since the last call; returns this. Never throws. */
@@ -77,8 +82,13 @@ export class StreamMeter {
         if (name.endsWith('graph_next_work')) this.claims.add(c.id);
         else if (name.endsWith('graph_report') && this.tally) this.reported = true;
       }
-      // a response that only claims is not a turn of the run it claims
-      if (this.tally) this.tally.add(e.message);
+      // a response that only claims is not a turn of the run it claims, but it is part of what the run spent
+      if (this.tally) {
+        this.tally.add(e.message);
+        this.spend.add(e.message);
+      }
+      if (this.pending) this.pending.add(e.message);
+      else if (this.reported) this.pending = new UsageTally(); // what comes after a report may be a next run's
     } else if (e.type === 'user') {
       for (const c of content) {
         if (!isObj(c) || c.type !== 'tool_result' || !this.claims.has(c.tool_use_id)) continue;
@@ -87,16 +97,18 @@ export class StreamMeter {
           this.runId = run;
           this.reported = false;
           this.tally = new UsageTally();
+          this.spend = this.pending || new UsageTally();
+          this.pending = null;
         }
       }
     }
   }
 
-  /** The run's usage so far as the graph's runs.Usage body, or null before the claim or the first turn after it. */
+  /** The run's usage so far as the graph's runs.Usage body, or null before the claim. No `turns` before a turn after it. */
   usage({ model = null, endpoint = false } = {}) {
     if (!this.tally) return null;
     // a self-hosted endpoint's tokens are not a provider bill: no cost_usd (docs/graph/ROUTES.md section 2)
-    const body = typedUsage(this.tally.result(!endpoint));
+    const body = typedUsage(this.spend.result(!endpoint, this.tally));
     if (!body) return null;
     if (!body.model && model) body.model = String(model);
     return body.model ? body : null;
@@ -109,7 +121,7 @@ export class StreamMeter {
 
 /**
  * The final usage of a claude worker's run, from its finished stream: the harness adapter's usageAfterExit. Null with
- * no claim or no turn after it.
+ * no claim. Tokens and cost_usd from the launch, turns from the claim (StreamMeter).
  */
 export function claudeRunUsage(path, { model = null, endpoint = false } = {}) {
   if (!path) return null;

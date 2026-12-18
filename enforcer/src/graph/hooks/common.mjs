@@ -144,9 +144,16 @@ export function priced(env = process.env) {
 }
 
 /**
- * Tokens, model, turns (`messages`: each model response once) and tool calls in a transcript since an ISO time, and
- * `cost_usd`, each message priced at list prices at the model that answered it (null where there is no price, see
- * priced()); null when nothing found.
+ * A run's usage in a Claude Code transcript, `since` its claim time: `cost_usd` (each message priced at list prices at
+ * the model that answered it; null where there is no price, see priced()), tokens and model for everything the
+ * session spent on this step, and turns (`messages`: each model response once) and tool calls from the claim on. Null
+ * when nothing found.
+ *
+ * What the step spent starts at the prompt that asked for it: the last prompt a person or the dispatcher sent at or
+ * before the claim. In a session launched for the step that is the launch prompt, so the first model request (the
+ * cold cache write of the whole system prompt, most of a short step's bill) counts though it comes before the claim;
+ * in a resumed (warm) session it is this step's prompt, so an earlier step's work in the same session is not counted
+ * again. Turns stay counted from the claim so the claiming response does not eat a step's turn cap (node_caps).
  */
 export function transcriptUsage(path, since, env = process.env) {
   if (!path) return null;
@@ -156,7 +163,7 @@ export function transcriptUsage(path, since, env = process.env) {
   } catch {
     return null;
   }
-  const tally = new UsageTally();
+  const recs = [];
   for (const line of text.split('\n')) {
     let rec;
     try {
@@ -164,10 +171,27 @@ export function transcriptUsage(path, since, env = process.env) {
     } catch {
       continue;
     }
-    if (!isObj(rec) || rec.type !== 'assistant' || (since && (rec.timestamp || '') < since)) continue;
-    tally.add(rec.message);
+    if (isObj(rec)) recs.push(rec);
   }
-  return tally.result(priced(env));
+  const claimed = (r) => !since || (r.timestamp || '') >= since;
+  let start = 0;
+  for (let i = 0; i < recs.length && !(recs[i].type === 'assistant' && claimed(recs[i])); i++) if (isPrompt(recs[i])) start = i;
+  const spend = new UsageTally(),
+    turns = new UsageTally();
+  for (const rec of recs.slice(start)) {
+    if (rec.type !== 'assistant') continue;
+    spend.add(rec.message);
+    if (claimed(rec)) turns.add(rec.message);
+  }
+  return spend.result(priced(env), turns);
+}
+
+/** A transcript record that is a prompt sent to the session (not a tool result, a hook's note or a compaction summary). */
+function isPrompt(rec) {
+  if (rec.type !== 'user' || rec.isMeta || rec.isCompactSummary || !isObj(rec.message)) return false;
+  const c = rec.message.content;
+  if (typeof c === 'string') return c.trim() !== '';
+  return Array.isArray(c) && c.some((b) => isObj(b) && b.type === 'text') && !c.some((b) => isObj(b) && b.type === 'tool_result');
 }
 
 /**
@@ -205,8 +229,12 @@ export class UsageTally {
     for (const k of Object.keys(this.tot)) this.tot[k] += Math.trunc(Number(u[k]) || 0);
   }
 
-  /** The totals, or null before the first message. `cost_usd` is null when `withPrice` is false (no list price: priced()). */
-  result(withPrice = priced()) {
+  /**
+   * The totals, or null before the first message. `cost_usd` is null when `withPrice` is false (no list price: priced()).
+   * `turns`, another tally over a later part of the same messages (from the claim), gives `messages` and `tool_uses`
+   * in place of this one's: a step's spend counts from its prompt, its turns from its claim.
+   */
+  result(withPrice = priced(), turns = this) {
     if (!this.seen.size) return null;
     const { output_tokens: recorded, ...tot } = this.tot;
     const est = Math.max(recorded, Math.floor(this.chars / 4));
@@ -214,8 +242,8 @@ export class UsageTally {
     const usd = this.usd + ((est - recorded) * rateFor(this.model || '').out) / 1e6;
     return {
       model: this.model,
-      messages: this.seen.size,
-      tool_uses: this.tools.size,
+      messages: turns.seen.size,
+      tool_uses: turns.tools.size,
       ...tot,
       output_tokens_recorded: recorded,
       output_tokens_est: est,
