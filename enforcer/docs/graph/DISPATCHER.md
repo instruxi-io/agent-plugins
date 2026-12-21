@@ -160,7 +160,8 @@ and, for each ready node, up to `--workers` at once:
     server has no decision route, the line says to answer in its app.
   - `gates open` lists, counts in `needs you`, and gives a `decide` command for, only the gates the server's frontier
     holds (decidable now); a gate behind a node not yet done is listed under `gates waiting on earlier nodes` with no
-    command. Without a readable frontier the gate's own prerequisite list decides.
+    command. Without a readable frontier the gate's own prerequisite list decides. Every count `status` prints is the
+    length of one list: see "What needs you: one list" below.
   - A server that answers 404 `route_not_supported` is treated as one without that feature. With
     `ENFORCER_WORKER_AGENT_ID` set, a server other than the hosted one that has no credential route gets workers on the
     dispatcher's own key, said once; any other answer still stops the launch.
@@ -188,6 +189,88 @@ and, for each ready node, up to `--workers` at once:
   graph. The lander runs with the worker environment allowlist, not the dispatcher's full environment.
 - Node keys and `data.repo` are validated (`^[A-Za-z0-9._-]+$`, not `.` or `..`) by every function that turns them
   into a path (`worktreeFor`, the agent MCP config path, preflight's repo check), not only by the launcher.
+
+### What needs you: one list, and `status --json`
+
+`enforcer dispatch status <graph>` and `--attend` build the list of what needs a person with the same function
+(`attentionItems`, `src/dispatch/attention.mjs`), and every number `status` prints is the length of that list, so
+the two cannot disagree. It is, in this order:
+
+1. every open review row, answered with the actions the row lists (a row that lists none takes its kind's, from
+   `REVIEW_ACTIONS`, which a test compares, kind by kind and action by action, with the shared `review_kind` set
+   (enforcer-dag `spec/statuses.json`, pinned in `lib/api/spec.lock.json` as `dag`) and with the hosted spec);
+2. every gate on the server's frontier, whatever its status (Graph Watch Lite decides a gate that is pending, ready,
+   active, blocked, failed or in needs_review once its prerequisites are finished, and such a gate is on its frontier),
+   answered with `decide` and the gate's options; with no readable frontier, a gate that is `active` or `ready` and
+   whose prerequisite list is done is offered;
+3. every `held` entry whose reason is `gate_held`: a gate whose decision held it, answered by deciding again;
+4. any other `held` entry that no row above covers: held for a person, with no action here (look in the app, or in
+   `graphwatch inbox`).
+
+A step in `verifying` or `needs_review` is counted through its review row. Only when the review queue cannot be read
+is a row worked out from the steps' statuses; the text says so and `--json` marks those items `local`. A failed step
+nothing will retry is not something a person can answer here: `status` names it (`failed, not waiting on a retry`) and
+does not count it. A `release` step is dispatched work, not a gate: the server takes a decision for type `gate` only.
+
+The lines other tools may read keep their words: `needs you: N`, `nodes: ... N needs you`, `review items (N):`,
+`gates open (N):`, `gates held by a decision (N):`, `gates waiting on earlier nodes (N):` (the last waits on a node, and
+is not part of `needs you`), and `held for a person (N):` for the fourth kind of item, printed only when there is one.
+
+**An over-cap step** (`node_over_cap`) is answered by raising the cap that fired, or by splitting it. Both servers refuse
+`continue` without a raised cap in the request, so the printed command carries the flag:
+
+```
+graphwatch resolve <graph> <item> continue --max-turns <n>|split --note "<why>"
+```
+
+`a|b` means pick one: `continue --max-turns <n>` (or `--max-usd <usd>` when the row says the dollar cap fired) or
+`split`. `--max-turns` and `--max-usd` come to `graphwatch resolve` with Graph Watch plan work package WP0.5; until the
+installed `graphwatch` has them, answer an over-cap step in the app.
+
+**An epoch over the graph's token budget** (`graph_over_budget`, Graph Watch Lite's own; the hosted service has none) is
+answered the same way: Lite refuses `continue` without a `token_budget` above the tokens the epoch has used, so the
+command is `graphwatch resolve <graph> <item> continue --token-budget <n>|dismiss --note "<why>"`. `dismiss` leaves the
+budget, and no agent claims until a person raises it or resets the graph. `--token-budget` is part of WP0.5 as well.
+
+**`enforcer dispatch status <graph> --json`** prints the same figures as one JSON object (without a graph, an array of
+the running dispatchers: `{graph, server, pid}`):
+
+```json
+{
+  "dispatcher": { "running": false, "pid": null, "blocked_on_ci": false },
+  "workers": [{ "key": "work", "minutes": 3, "route": "sonnet" }],
+  "nodes": { "total": 8, "done": 1, "open": 7, "landing_blocked": 0, "needs_you": 4, "retrying": [], "failed": [] },
+  "needs_you": [
+    {
+      "kind": "review",
+      "review_kind": "node_over_cap",
+      "ref": "capped",
+      "item": "node_over_cap:01a2...",
+      "id": "review:node_over_cap:01a2...",
+      "why": "over cap: max_turns 1 exceeded: 2 turns; attempt 1 is stopped until you answer",
+      "actions": ["continue", "split"],
+      "held": false,
+      "local": false,
+      "answer": "graphwatch resolve <graph> node_over_cap:01a2... continue --max-turns <n>|split --note \"<why>\"",
+      "instead": null
+    }
+  ],
+  "gates_waiting": [{ "key": "later", "title": "Later gate" }],
+  "stranded": { "stranded": [], "orphaned": [], "quiet": [], "gate_runs": [] },
+  "last_line": "dispatching g1 with 3 workers"
+}
+```
+
+- `needs_you[].kind` is `review`, `gate` or `held`. `ref` is the step's key. `item` is the review item's id (the argument
+  of `graphwatch resolve`), null for a gate or a held entry. `id` is the item's stable id, the one `--attend` rings once
+  for. `review_kind` is the row's kind, null otherwise. `actions` are the words the server takes: a review row's actions,
+  a gate's options (`approve`, `reject` for a gate that declares none), and none for a `held` entry. `held` is true for a
+  gate held by its decision. `local` is true for a row worked out from a status, whose `item` is null.
+- `answer` is the exact command the text prints after `!`, `<why>` and `<n>` left for the person to fill in. It is null,
+  and `instead` says where to answer, for a server that takes no decisions over its API.
+- `nodes.needs_you` is `needs_you.length`. `workers[].minutes` is null when no time is known. `stranded` lists the steps
+  `status` calls stranded (lease lapsed), orphaned (held with no dispatcher running), quiet (no log output) or gate runs,
+  with the milliseconds that applies to each.
 
 ### Headless workers: the graph tools are refused in `claude -p` (2026-10-02)
 
