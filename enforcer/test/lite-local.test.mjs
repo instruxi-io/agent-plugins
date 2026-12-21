@@ -21,9 +21,9 @@ import {
   readLiteToken,
   userConfigDir,
 } from '../src/lite-local.mjs';
-import { graphwatch } from '../src/dispatch/server.mjs';
+import { dispatchCommand, graphwatch } from '../src/dispatch/server.mjs';
 import { LITE_TOKEN_LABEL, applyServer, resolveServer, useServer, whereInfo, whereText } from '../src/where.mjs';
-import { scrubSecrets } from '../src/dispatch/logs.mjs';
+import { addEnvSecrets, scrubSecrets } from '../src/dispatch/logs.mjs';
 import { findConfigLite } from '../src/graph/hooks/common.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,9 +48,12 @@ function liteDir({ pid = process.pid, port, instance = null, token = TOKEN } = {
  * one gate on the frontier (graph g1). `devKey`: a server of its own that is not Lite (404 to Health) and answers the
  * graph list only for that key. Otherwise it is something else on the port: 404 for everything.
  */
-async function server({ lite = false, instance = null, devKey = null, gate = false } = {}) {
+async function server({ lite = false, instance = null, devKey = null, gate = false, lapsed = false } = {}) {
   const seen = [];
   const node = { id: 'n-ship', key: 'ship_gate', type: 'gate', status: 'active', title: 'Ship it?', data: { options: ['ship', 'hold'], proceed: ['ship'] } };
+  // `lapsed`: a step marked running whose lease ran out, with no dispatcher to take it back (`status` says STRANDED)
+  const lost = { id: 'n-lost', key: 'lost', type: 'task', status: 'running', title: 'Lost', lease_expires_at: new Date(Date.now() - 10 * 60000).toISOString() };
+  const nodes = lapsed ? [node, lost] : [node];
   const srv = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));
@@ -68,7 +71,7 @@ async function server({ lite = false, instance = null, devKey = null, gate = fal
       if (req.method === 'POST' && req.url === LITE_HEALTH) return send(200, { status: 'ok', ...(instance ? { instance } : {}) });
       if (req.headers['x-api-key'] !== TOKEN) return send(401, { error: { code: 'unauthenticated' } });
       if (gate && req.url.startsWith('/api/v1/graph/graphs/g1/nodes/')) return send(405, { error: 'method_not_allowed' });
-      if (gate && req.url.startsWith('/api/v1/graph/graphs/g1/nodes')) return send(200, { data: [node], meta: { total: 1 } });
+      if (gate && req.url.startsWith('/api/v1/graph/graphs/g1/nodes')) return send(200, { data: nodes, meta: { total: nodes.length } });
       if (gate && req.url.startsWith('/api/v1/graph/graphs/g1/frontier')) return send(200, { data: [node] });
       if (req.url.startsWith('/api/v1/graph/graphs')) return req.url.includes('include=') ? send(400, { error: 'bad_query' }) : send(200, { data: [] });
       return send(404, { error: 'route_not_supported' });
@@ -455,6 +458,85 @@ test('the commands printed for a person reach the app with its key by path, neve
   } finally {
     await s.close();
   }
+});
+
+test('the enforcer commands printed for a person end in --lite when the server is the app, so they work pasted into a bare shell', async () => {
+  const s = await server({ lite: true, gate: true, lapsed: true });
+  try {
+    const home = liteDir({ port: s.port });
+    const base = `http://127.0.0.1:${s.port}`;
+    // the command by itself: the app's address and key are found by --lite, so the line holds neither; the data directory goes in
+    // front, quoted for the shell when it needs it (a Windows path does), or the pasted line would find the default app instead
+    const q = (v) => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(v) ? v : `'${v.replace(/'/g, "'\\''")}'`);
+    assert.equal(dispatchCommand('status g1', base, { GWLITE_HOME: home }), `GWLITE_HOME=${q(home)} enforcer dispatch status g1 --lite`);
+    if (process.platform !== 'win32') {
+      const odd = join(tmp(), "it's here");
+      mkdirSync(odd);
+      writeFileSync(join(odd, 'run.json'), JSON.stringify({ pid: process.pid, port: s.port, started_at: '2026-12-21T00:00:00Z', version: 'v0.1.18' }));
+      writeFileSync(join(odd, 'token'), TOKEN);
+      assert.equal(
+        dispatchCommand('g1', base, { GWLITE_HOME: odd }),
+        `GWLITE_HOME='${odd.replace(/'/g, "'\\''")}' enforcer dispatch g1 --lite`,
+        'a path with a quote or a space is quoted for the shell',
+      );
+    }
+    // not the app: its address in front as before, or nothing for the server in use
+    assert.equal(dispatchCommand('stop g1', 'http://127.0.0.1:1', { GWLITE_HOME: home }), 'ENFORCER_BASE_URL=http://127.0.0.1:1 enforcer dispatch stop g1');
+    assert.equal(dispatchCommand('stop g1', 'https://self.example', { ENFORCER_BASE_URL: 'https://self.example' }), 'enforcer dispatch stop g1');
+    assert.equal(
+      dispatchCommand('stop g1', base, { GWLITE_HOME: liteDir({ pid: deadPid(), port: s.port }) }),
+      `ENFORCER_BASE_URL=${base} enforcer dispatch stop g1`,
+    );
+    // the key is never in a command it builds
+    assert.ok(!dispatchCommand('status g1', base, { GWLITE_HOME: home }).includes(TOKEN));
+
+    // end to end, `status --lite` on a plan with a stranded step and nothing exported: the restart hint is runnable as printed
+    const cfgHome = tmp();
+    const env = { GWLITE_HOME: home, ENFORCER_CONFIG_HOME: cfgHome };
+    const r = await enforcer(['dispatch', 'status', 'g1', '--lite'], { env, cwd: cfgHome });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /STRANDED \(1\)/);
+    assert.ok(
+      r.stdout.includes(`  restart it: GWLITE_HOME=${q(home)} enforcer dispatch g1 --lite   (it re-claims lapsed nodes on its first pass)\n`),
+      r.stdout,
+    );
+    // no graph named: the line says how to start one on the same server
+    const none = await enforcer(['dispatch', 'status', '--lite'], { env, cwd: cfgHome });
+    assert.ok(none.stdout.includes(`no dispatcher is running; start one with: GWLITE_HOME=${q(home)} enforcer dispatch <graph> --lite\n`), none.stdout);
+    // the line, pasted as printed into a shell that has nothing exported, reaches the app and finds the same step
+    if (process.platform !== 'win32') {
+      const line = /restart it: (.*?) {3}\(/.exec(r.stdout)[1].replace(/ enforcer dispatch g1 --lite$/, '');
+      // (async: the fake app answers from this process, which a synchronous spawn would block)
+      const pasted = await new Promise((resolve) => {
+        const c = spawn('sh', ['-c', `${line} node ${join(ROOT, 'bin', 'enforcer')} dispatch status g1 --lite`], {
+          cwd: cfgHome,
+          env: { PATH: process.env.PATH, HOME: cfgHome, ENFORCER_CONFIG_HOME: cfgHome, ENFORCER_DISPATCH_HANDOFF: '1' },
+        });
+        let out = '';
+        c.stdout.on('data', (d) => (out += d));
+        c.stderr.on('data', (d) => (out += d));
+        c.on('close', (code) => resolve({ code, out }));
+      });
+      assert.equal(pasted.code, 0, pasted.out);
+      assert.match(pasted.out, /lost: lease lapsed/);
+    }
+    // the key is on no line it prints, in the text or the JSON: only the path of its file
+    const j = await enforcer(['dispatch', 'status', 'g1', '--json', '--lite'], { env, cwd: cfgHome });
+    for (const out of [r.stdout, r.stderr, none.stdout, none.stderr, j.stdout, j.stderr]) assert.ok(!out.includes(TOKEN), 'the token value is never printed');
+    assert.ok(r.stdout.includes(`ENFORCER_API_KEY="$(cat '${join(home, 'token')}')"`), 'the answer lines name the token file, for the shell to read');
+  } finally {
+    await s.close();
+  }
+});
+
+test('the detached dispatcher scrubs the key its environment holds from its logs (it is a process of its own, and a bare token matches no pattern)', () => {
+  const key = 'lite-token-for-a-dispatcher-9876543210';
+  const line = `worker said {"ENFORCER_API_KEY":"${key}"} and ${key}`;
+  assert.equal(scrubSecrets(line)[0], line, 'nothing is registered yet, and no pattern matches a bare token');
+  addEnvSecrets({ ENFORCER_API_KEY: `${key}\n`, GRAPH_API_KEY: '', OTHER: 'ignored-value-0000' });
+  assert.equal(scrubSecrets(line)[0], 'worker said {"ENFORCER_API_KEY":"[redacted:secret]"} and [redacted:secret]');
+  assert.equal(scrubSecrets('ignored-value-0000')[0], 'ignored-value-0000', 'only the two key variables');
+  addEnvSecrets({});
 });
 
 test('graph hooks: a graph.json naming the app finds its token (findConfigLite); not for something else on the port', async () => {

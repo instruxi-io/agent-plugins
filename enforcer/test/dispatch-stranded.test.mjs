@@ -34,6 +34,9 @@ test('with no dispatcher, a live lease is orphaned and a lapsed one stranded; th
   assert.match(lines.join('\n'), /STRANDED \(1\).*NOT running/);
   assert.match(lines.join('\n'), /a: lease lapsed 5m ago, no heartbeat/);
   assert.match(lines.join('\n'), /restart it: enforcer dispatch G/);
+  // the command is the one that reaches the server in use (for the local Graph Watch Lite app it ends in --lite)
+  const lite = strandedLines(r, 'G', { dispatcherRunning: false, restart: 'enforcer dispatch G --lite' }).lines.join('\n');
+  assert.match(lite, /restart it: enforcer dispatch G --lite {3}\(/);
 });
 
 test('a gate with a run is flagged', () => {

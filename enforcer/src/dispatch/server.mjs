@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { BASE_URL_VAR, DEFAULT_BASE_URL, resolveConfig, serverSlug } from '../config.mjs';
 import { boundCredentials, exporterServer, graphEnvKey, readCredentials } from '../credentials.mjs';
 import { isHosted, sameServer } from '../other-server.mjs';
-import { liteTokenFileFor } from '../lite-local.mjs';
+import { liteHome, liteTokenFileFor } from '../lite-local.mjs';
 import { errorCode } from './api.mjs';
 
 /** The path every Enforcer telemetry export ends with (governance OTLP). */
@@ -73,6 +73,24 @@ export function dispatchStates(env = process.env) {
 
 /** `VAR=<server> ` in front of an enforcer command about a dispatcher on another server than the one in use, else ''. */
 export const onServer = (server, env = process.env) => (!server || sameServer(server, baseOf(env)) ? '' : `${BASE_URL_VAR}=${server} `);
+
+const shellQuote = (v) => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(v) ? v : `'${String(v).replace(/'/g, "'\\''")}'`);
+
+/**
+ * An `enforcer dispatch <args>` command for a person to paste, written so that it reaches `server` from a shell with nothing
+ * exported. The Graph Watch Lite app on this machine (its address, the port run.json gives, its process alive: the check
+ * liteTokenFileFor makes, whichever way the dispatcher came to it: --lite, the app's token file, or an exported pair) is
+ * reached with `--lite`, which finds its port and its key itself, so the line holds no address and no key; with GWLITE_HOME
+ * set, the data directory goes in front, or the pasted line would find the user's own app instead. Another server than the
+ * one in use gets its address in front (onServer); the one in use needs nothing.
+ */
+export function dispatchCommand(args, server, env = process.env) {
+  if (server && liteTokenFileFor(server, { env })) {
+    const home = env.GWLITE_HOME ? `GWLITE_HOME=${shellQuote(liteHome({ env }))} ` : '';
+    return `${home}enforcer dispatch ${args} --lite`;
+  }
+  return `${onServer(server, env)}enforcer dispatch ${args}`;
+}
 
 /**
  * How to start a `graphwatch` command so that it reaches `base`. graphwatch takes its server from GRAPH_BASE_URL, then the

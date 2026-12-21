@@ -1,14 +1,14 @@
 {
-  "_readme": "Pinned upstream API contracts the plugin calls. `npm run sync:spec` fetches each at `ref` and rewrites spec/ and the sha256 values; `npm run sync:spec -- --bump` moves the refs to each default branch head. test/api-lock.test.mjs fails when a spec file drifts from its sha256. The mcp ref is the full CR-1 tip of enforcer-v3-mcp main: a164d134f4a65997c9e14d02e6deabdb87e782a3. spec/mcp-manifest.json is tool-names.json at that tip. The dag source is enforcer-dag's spec/statuses.json, the shared closed sets (review kinds with the actions each takes, work states); the dispatcher's REVIEW_ACTIONS table is tested against it. It is `pinned`: `--bump` leaves it at its ref (the daily sync job reads no other repo than the services'), so move its ref by hand and run `npm run sync:spec` when enforcer-dag changes the review kinds.",
+  "_readme": "Pinned upstream API contracts the plugin calls. `npm run sync:spec` fetches each at `ref` and rewrites spec/ and the sha256 values; `npm run sync:spec -- --bump` moves the refs to each default branch head. test/api-lock.test.mjs fails when a spec file drifts from its sha256. The mcp ref is the full CR-1 tip of enforcer-v3-mcp main: a164d134f4a65997c9e14d02e6deabdb87e782a3. spec/mcp-manifest.json is tool-names.json at that tip. The dag source is enforcer-dag's spec/statuses.json, the shared closed sets (review kinds with the actions each takes, work states); the dispatcher's REVIEW_ACTIONS table is tested against it. It is `pinned`: `--bump` leaves it at its ref (the daily sync job reads no other repo than the services'), so move its ref by hand and run `npm run sync:spec` when enforcer-dag changes the review kinds. It is at enforcer-dag's tag v0.2.0 (30f9f7b); the REST profile that tag adds (spec/rest.json) is not carried.",
   "sources": {
     "graph": {
       "repo": "enforcer-graph",
       "path": "docs/swagger.json",
       "kind": "swagger2",
-      "ref": "cb1b8642f3888a14d7747bd7a2782869d0180ba7",
+      "ref": "e3ffde1da2b1b9efd7cfec392d8274a15eb46cd2",
       "file": "spec/graph.json",
-      "upstream_sha256": "b27e22b80ee6566146324ca53d49b8f7b3731b356175a5546f96c8efeafc026d",
-      "sha256": "e5988ac60405601476fc5eefe37015b5d983ac18588966e2f1ebbb4568b1ba68"
+      "upstream_sha256": "d429195195e7cdfc46461bcd04158b68a900fa306290c22015f45613b27c2096",
+      "sha256": "f4e619211ca1430e8244c64facc3e341824e13dbaa763013544de1451f425118"
     },
     "v3": {
       "repo": "enforcer-v3",
@@ -51,7 +51,7 @@
       "path": "spec/statuses.json",
       "kind": "json",
       "pinned": true,
-      "ref": "012a20cf4049e1a3e65c2d7a940ed91d7c56f05b",
+      "ref": "30f9f7b9515a34c951d2bf77cce7e734ac6ffc50",
       "file": "spec/statuses.json",
       "upstream_sha256": "8fd7412f47093482088b46ba521dcd093c04fa7a1027523ac9a4185a44dc21ac",
       "sha256": "ae261ebe72cd1a69a28a1e2e05299ff06b601bf1938a33e747852eabdb56e65d"

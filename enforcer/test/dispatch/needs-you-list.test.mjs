@@ -7,11 +7,14 @@ import {
   DEFAULT_REVIEW_ACTIONS,
   REVIEW_ACTIONS,
   answerCommand,
+  answerable,
   attentionItems,
+  attentionLine,
   capFlag,
   itemActions,
   itemJson,
   needsYou,
+  nothingResolves,
   raiseFlag,
   reviewActions,
   reviewRowsFromNodes,
@@ -272,7 +275,108 @@ test('a held entry that names its step by id only is the same step as its review
 
 test('reviewActions still prefers the row, then the kind', () => {
   assert.deepEqual(reviewActions({ kind: 'node_over_cap', actions: ['split'] }), ['split']);
+  // a list that is there and empty is the server saying nothing resolves the item now: not the kind's words, which it would refuse
+  assert.deepEqual(reviewActions({ kind: 'node_over_cap', actions: [] }), []);
+  assert.deepEqual(reviewActions({ kind: 'node_over_cap', actions: null }), ['continue', 'split'], 'a null list is no list');
+  assert.deepEqual(reviewActions({ kind: 'rejections_exhausted', actions: ['retry', '', 7, null] }), ['retry'], 'only words');
   assert.deepEqual(reviewActions({ kind: 'node_over_cap' }), ['continue', 'split']);
   assert.deepEqual(reviewActions({ kind: 'graph_over_budget' }), ['continue', 'dismiss']);
   assert.equal(reviewActions({ kind: 'nope' }), null);
+});
+
+// One review row of each shape a server sends. The hosted service from enforcer-graph e3ffde1 (pinned in lib/api/spec) lists
+// `actions` (valid now), `title` (the question a person is asked) and `reason` (why the item is open) on every row, as Graph
+// Watch Lite always has; before that change a hosted row had none of the three.
+const HOSTED_NOW = {
+  id: 'verdict_unverified:run-4',
+  kind: 'verdict_unverified',
+  graph_id: 'g1',
+  node_id: 'n-judged',
+  node_key: 'judged',
+  created_at: '2026-12-21T17:08:58.697Z',
+  // the run holds its node: accept is not offered, which the kind's table would offer
+  actions: ['rejudge', 'approve', 'reject'],
+  title: '"Judged" was judged unverified and is held for you. Approve the work, send it back, or judge it again?',
+  reason: 'the judge could not decide; the node is verifying under a gate policy',
+};
+const LITE_ROW = {
+  id: 'rejections_exhausted:n-flaky:1',
+  kind: 'rejections_exhausted',
+  node_id: 'n-flaky',
+  node_key: 'flaky',
+  actions: ['retry'],
+  title: '"Flaky step" is stopped until a person answers. Try it again, or approve the work?',
+  reason: 'the node is in needs_review; attempt 3 failed',
+};
+const HOSTED_BEFORE = { id: 'verdict_unverified:run-5', kind: 'verdict_unverified', graph_id: 'g1', node_id: 'n-old', node_key: 'old' };
+
+test('a row that lists actions, a title and a reason is answered and shown with them, whichever server sent it', () => {
+  const [hosted, lite] = needsYou([], [HOSTED_NOW, LITE_ROW]);
+  // the row's actions, not the kind's table: this is the whole point of the row listing them
+  assert.deepEqual(hosted.actions, ['rejudge', 'approve', 'reject']);
+  assert.notDeepEqual(hosted.actions, REVIEW_ACTIONS.verdict_unverified);
+  assert.equal(answerCommand(hosted, 'G'), 'graphwatch resolve G verdict_unverified:run-4 rejudge|approve|reject --note "<why>"');
+  assert.deepEqual(lite.actions, ['retry']);
+  assert.notDeepEqual(lite.actions, REVIEW_ACTIONS.rejections_exhausted);
+  assert.equal(answerCommand(lite, 'G'), 'graphwatch resolve G rejections_exhausted:n-flaky:1 retry --note "<why>"');
+  for (const [item, row] of [
+    [hosted, HOSTED_NOW],
+    [lite, LITE_ROW],
+  ]) {
+    assert.equal(item.title, row.title);
+    assert.equal(item.reason, row.reason);
+    assert.equal(item.why, row.reason, 'the one line it is announced with is the reason');
+    const j = itemJson(item, 'G');
+    assert.deepEqual([j.title, j.reason, j.actions], [row.title, row.reason, row.actions]);
+    assert.equal(j.answer, answerCommand(item, 'G'));
+    assert.equal(answerable(item), true);
+    assert.equal(nothingResolves(item), false);
+  }
+});
+
+test("a row that sends none of the three is answered from the kind's table, and has no title or reason", () => {
+  const [old] = needsYou([], [HOSTED_BEFORE]);
+  assert.deepEqual(old.actions, REVIEW_ACTIONS.verdict_unverified);
+  assert.equal(old.title, null);
+  assert.equal(old.reason, null);
+  assert.equal(old.why, 'verdict_unverified', 'the kind names it');
+  assert.equal(answerCommand(old, 'G'), 'graphwatch resolve G verdict_unverified:run-5 accept|rejudge|approve|reject --note "<why>"');
+  const j = itemJson(old, 'G');
+  assert.deepEqual([j.title, j.reason], [null, null]);
+});
+
+test('each of the three is taken when present and only then: a title alone, a reason alone', () => {
+  const [titled, reasoned, neither] = needsYou(
+    [],
+    [
+      { id: 'a:1', kind: 'verdict_pending', node_key: 'a', title: 'Is "A" right?' },
+      { id: 'b:1', kind: 'verdict_pending', node_key: 'b', reason: 'the judge was unsure' },
+      { id: 'c:1', kind: 'verdict_pending', node_key: 'c', title: '', reason: '   ', actions: ['approve'] },
+    ],
+  );
+  assert.deepEqual([titled.title, titled.reason, titled.why], ['Is "A" right?', null, 'Is "A" right?']);
+  assert.deepEqual([reasoned.title, reasoned.reason, reasoned.why], [null, 'the judge was unsure', 'the judge was unsure']);
+  assert.deepEqual([neither.title, neither.reason, neither.why], [null, null, 'verdict_pending'], 'blank words are no words');
+  // a row's list is used whether or not it sends words, and the table whether or not it does
+  assert.deepEqual([titled.actions, reasoned.actions, neither.actions], [['approve', 'reject'], ['approve', 'reject'], ['approve']]);
+  assert.equal(itemJson({ kind: 'gate', id: 'gate:g', ref: 'g', why: 'w' }, 'G').title, null, 'a gate has no row words');
+});
+
+test('a row whose list is there and empty is counted, and offers no command the server would refuse', async () => {
+  const stuck = { ...HOSTED_NOW, id: 'rejections_exhausted:run-6', kind: 'rejections_exhausted', node_key: 'stuck', actions: [] };
+  const { items } = await attentionItems([{ id: 'n-stuck', key: 'stuck', type: 'task', status: 'needs_review' }], { review: [stuck], frontier: [] });
+  assert.equal(items.length, 1, 'it still needs a person');
+  const [i] = items;
+  assert.deepEqual(i.actions, []);
+  assert.equal(nothingResolves(i), true);
+  assert.equal(answerable(i), false);
+  assert.deepEqual(itemActions(i), []);
+  assert.equal(answerCommand(i, 'G'), 'graphwatch inbox G', 'the app or the inbox is where it is looked at');
+  const j = itemJson(i, 'G');
+  assert.deepEqual([j.kind, j.actions, j.answer], ['review', [], 'graphwatch inbox G']);
+  assert.match(attentionLine(i, 'G'), /^ATTENTION review stuck: .* \(no action answers it as it stands; look in the app, or: ! graphwatch inbox G\)$/);
+  // a row worked out from a status has no list because it has no row: it is looked up in the inbox, as before
+  const [local] = needsYou([], reviewRowsFromNodes([{ id: 'n1', key: 'k', status: 'needs_review' }]));
+  assert.equal(nothingResolves(local), false);
+  assert.match(attentionLine(local, 'G'), /answer: ! graphwatch inbox G;/);
 });
