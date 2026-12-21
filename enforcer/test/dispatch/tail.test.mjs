@@ -11,6 +11,7 @@ import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, u
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DOT } from '../../hooks/claude/paths.mjs';
 import { redactFile } from '../../src/dispatch/logs.mjs';
 import {
   Follower,
@@ -756,10 +757,10 @@ test('from a runtime copy it does not hand off to the installed plugin: it only 
   for (const d of ['bin', 'src', 'lib', 'hooks', 'plugin.json', 'package.json']) cpSync(join(ROOT, d), join(copy, d), { recursive: true });
   const cfg = join(base, 'claude');
   const installed = join(cfg, 'plugins', 'cache', 'instruxi', 'enforcer', '1.3.29');
-  mkdirSync(join(installed, '.claude-plugin'), { recursive: true });
+  mkdirSync(join(installed, `${DOT}-plugin`), { recursive: true });
   mkdirSync(join(installed, 'bin'));
   writeFileSync(join(installed, 'plugin.json'), '{"name":"enforcer","version":"1.3.29"}');
-  writeFileSync(join(installed, '.claude-plugin', 'plugin.json'), '{"name":"enforcer","version":"1.3.29"}');
+  writeFileSync(join(installed, `${DOT}-plugin`, 'plugin.json'), '{"name":"enforcer","version":"1.3.29"}');
   writeFileSync(join(installed, 'bin', 'enforcer'), "process.stdout.write('the installed copy ran: ' + process.argv.slice(2).join(' '));\n");
   const dir = join(base, 'cfg', 'dispatch', 'g1');
   mkdirSync(dir, { recursive: true });
