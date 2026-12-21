@@ -4,7 +4,7 @@
 // made-up key that must never appear in anything printed or recorded. Linux and macOS only, as the plugin is.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -80,7 +80,10 @@ before(async () => {
   writeFakes(BIN);
   writeFakes(BIN_GW, { herdr: false });
   writeFakes(BIN_HERDR, { graphwatch: false });
-  symlinkSync(process.execPath, join(NODEBIN, 'node'));
+  // node, as far as the doctor can tell: it says v22.12.0 whatever runs these tests (CI runs Node 20; engines says 22), and
+  // runs the real node for everything else, which is what the fake herdr and graphwatch scripts start with
+  writeFileSync(join(NODEBIN, 'node'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v22.12.0; exit 0; fi\nexec "${process.execPath}" "$@"\n`);
+  chmodSync(join(NODEBIN, 'node'), 0o755);
   lite = await startFakeLite(LITE, { token: TOKEN });
   // a loopback server that is not Graph Watch Lite
   dev = createServer((_req, res) => {

@@ -344,8 +344,9 @@ export function fill(first, text, columns, hang) {
   let empty = true;
   for (const w of String(text).split(' ')) {
     const add = empty ? w : ` ${w}`;
-    if (!empty && cur.length + add.length > columns) {
-      out.push(cur);
+    // a word that does not fit goes to the next line, even the first (a long path after a short label)
+    if (cur.length + add.length > columns && cur.trim()) {
+      out.push(cur.trimEnd());
       cur = ' '.repeat(hang) + w;
     } else cur += add;
     empty = false;
