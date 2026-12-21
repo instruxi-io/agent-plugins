@@ -75,12 +75,11 @@ export function leaseHolder(nodes, { now = Date.now(), host = null, pid = proces
   return { host: held.host ?? '?', pid: held.pid ?? '?', until: held.until, stale: host != null && held.host === host && !alive(held.pid) };
 }
 
-/** What --foreground says when another dispatcher holds the graph: who, and how to follow it instead. */
+/** What --foreground says when another dispatcher holds the graph: who, and where to see what it is doing. */
 export function heldMessage(graph, h) {
   const lines = [
     `enforcer dispatch: another dispatcher holds ${graph} (host ${h.host}, pid ${h.pid}, lease until ${h.until}); not starting a second one`,
-    `  follow it: enforcer dispatch tail ${graph}`,
-    `  or see what it is doing: enforcer dispatch status ${graph}`,
+    `  see what it is doing: enforcer dispatch status ${graph}`,
   ];
   if (h.stale) lines.push(`  pid ${h.pid} is not running on this host: its lease runs out at ${h.until}, or start with --takeover to replace it now`);
   return `${lines.join('\n')}\n`;

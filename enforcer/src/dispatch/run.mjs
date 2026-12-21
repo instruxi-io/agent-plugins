@@ -320,7 +320,7 @@ export class Dispatcher {
     this.terminating = null; // the signal name once a stop-now signal arrived: an explicit state flag, not an exception
     this.draining = false; // --foreground: a first Ctrl-C drains as the stop file does
     this.interruptAt = 0;
-    this.stopRouteMissing = false; // the server has no cancel-request route: stopped runs are failed as orphaned, as before
+    this.stopRouteMissing = false; // the server has no cancel-request route: stopped runs are reported without asking (giveBack)
     this.wake = null;
   }
 
@@ -1867,8 +1867,8 @@ export class Dispatcher {
   /**
    * Stop every worker now (SIGTERM to its group, then SIGKILL) and give its step back: the open run is asked to stop on the
    * server and reported `cancelled` with the error `stopped` (giveBack), so the node is ready again with no failure
-   * counted. On a server without the stop route the run is failed as orphaned, as before. pids.json is written and the
-   * lease released whatever happens.
+   * counted. That holds on a server that cannot take the request too (giveBack). pids.json is written and the lease
+   * released whatever happens.
    */
   async shutdown(why = 'SIGTERM') {
     this.say(`${why}: stopping ${this.workers.size} worker(s) now and giving their steps back`);
@@ -1889,14 +1889,7 @@ export class Dispatcher {
             const rs = readRunState(w.runState);
             runId = s.reported || rs?.reported ? null : w.runId || rs?.run_id || s.run_id || null;
           }
-          if (!runId) continue;
-          if (await this.giveBack(w, runId, why)) continue;
-          await this.api.complete(this.g, w.node.id, runId, {
-            status: 'failed',
-            data: { runner: 'graph-dispatch' },
-            error: `graph-dispatch: orphaned: the dispatcher received ${why} and stopped the worker`,
-          });
-          this.say(`failed orphan run ${runId} of ${key}`);
+          if (runId) await this.giveBack(w, runId, why);
         } catch (e) {
           this.say(`shutdown of ${key}: ${e.name}: ${e.message}`);
         }
@@ -1911,29 +1904,30 @@ export class Dispatcher {
 
   /**
    * A stopped worker's open run, given back: ask the server to stop it, then report it `cancelled` with the error
-   * `stopped` (finishStoppedAgent and finishStopped, as for a person's stop). False when the server cannot take the
-   * request, so the caller keeps today's report: the route is missing (said once), or the request failed.
+   * `stopped` (finishStoppedAgent and finishStopped, as for a person's stop). The report is what gives the node back: the
+   * hosted service and Graph Watch Lite give a node back as ready on a `cancelled` report whose error is `stopped`,
+   * whether or not a cancel was requested (enforcer-dag ReportGivesBack; Lite v0.1.18 has no cancel-request route and does
+   * so). So a server that has no route, or refuses the request, still gets the report, and the step is not failed as
+   * orphaned (which spends one of its attempts). Only a run the server says had already ended is left alone.
    */
   async giveBack(w, runId, why) {
-    if (this.stopRouteMissing) return false;
-    const r = await askStop(this.api, this.g, w.node.id, runId);
-    if (r.missing) {
-      this.stopRouteMissing = true;
-      this.say(`this server cannot stop a run (no cancel-request route): failing the runs of stopped workers as orphaned, as before`);
-      return false;
-    }
-    if (!r.asked) {
-      this.say(`could not ask the server to stop run ${runId} of ${w.key} (${r.why}); failing it as orphaned`);
-      return false;
-    }
-    if (!r.delivered) {
-      this.say(`${why}: ${w.key} stopped; run ${runId} had already ended, nothing to report`);
-      return true;
+    if (!this.stopRouteMissing) {
+      const r = await askStop(this.api, this.g, w.node.id, runId);
+      if (r.missing) {
+        this.stopRouteMissing = true;
+        this.say(
+          'this server has no cancel-request route: reporting each stopped run cancelled (stopped) without asking, which gives its step back all the same',
+        );
+      } else if (!r.asked) {
+        this.say(`could not ask the server to stop run ${runId} of ${w.key} (${r.why}); reporting it cancelled (stopped) all the same`);
+      } else if (!r.delivered) {
+        this.say(`${why}: ${w.key} stopped; run ${runId} had already ended, nothing to report`);
+        return;
+      }
     }
     w.runId = runId;
     w.hbStop = { state: 'cancel_requested', by: why };
     await (w.kind === 'merge' ? this.finishStopped(w) : this.finishStoppedAgent(w, summarize(w.logPath, workerHarness(w))));
-    return true;
   }
 
   // ---- run

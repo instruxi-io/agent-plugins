@@ -3,15 +3,17 @@
 // asked to stop on the server (POST .../runs/{r}/cancel-request, the same route on the hosted service and on Graph Watch
 // Lite), then reported `cancelled` with the error `stopped`, as the dispatcher already reports a run a person stopped
 // (finishStoppedAgent). Both servers give such a node back as ready: unfinished, so it still holds what requires it, and
-// no failure counted. A server without the route (404 route_not_supported, 405) gets today's report instead: the run is
-// failed as orphaned, because there a `cancelled` report would cancel the node and release what it holds.
+// no failure counted. The report alone does it, on the hosted service (dag.ReportGivesBack) and on Graph Watch Lite, v0.1.18
+// (which has no cancel-request route) included; the request only lets the server note the stop. So a server
+// without the route (404 route_not_supported, 405), or one that refuses the request, still gets the `cancelled` report
+// (run.mjs giveBack): failing the run as orphaned there would spend one of the step's attempts for nothing.
 import { APIError, usageRouteMissing } from './api.mjs';
 
 /**
  * Ask the server to stop one run. One of:
  *   {asked: true, delivered}       the server took the request (delivered false: the run had already ended)
  *   {asked: false, missing: true}  the server has no such route
- *   {asked: false, why}            any other refusal or error; the caller keeps today's report
+ *   {asked: false, why}            any other refusal or error
  */
 export async function askStop(api, graph, nodeId, runId) {
   if (typeof api?.cancelRequest !== 'function') return { asked: false, missing: true };

@@ -95,10 +95,24 @@ if (area === 'dispatch') {
   if (to) {
     const args = await resolved([sub, ...rest].filter((x) => x !== undefined));
     process.stderr.write(`enforcer: dispatching from the Claude Code plugin at ${to} (this copy, ${here('..')}, is a runtime copy workers cannot load)\n`);
-    const r = spawnSync(process.execPath, [join(to, 'bin', 'enforcer'), 'dispatch', ...args], {
-      stdio: 'inherit',
-      env: { ...process.env, ENFORCER_DISPATCH_HANDOFF: '1' },
-    });
+    const env = { ...process.env, ENFORCER_DISPATCH_HANDOFF: '1' };
+    if (args.includes('--foreground')) {
+      // The dispatcher runs in this terminal, so it must be told what the terminal tells this process, as it would without the
+      // hop. A synchronous spawn cannot do that: the first Ctrl-C (sent to both) would kill this process and leave the
+      // dispatcher draining behind a prompt or a closed pane, and a SIGTERM or SIGHUP sent to this process alone would never
+      // reach it. So stay until it exits: ignore SIGINT (the terminal sends it to the dispatcher too, and a second one would
+      // make it stop now), pass SIGTERM and SIGHUP on (a second copy is harmless), and exit with its status.
+      const child = process.getBuiltinModule('node:child_process').spawn(process.execPath, [join(to, 'bin', 'enforcer'), 'dispatch', ...args], { stdio: 'inherit', env });
+      process.on('SIGINT', () => {});
+      for (const sg of ['SIGTERM', 'SIGHUP']) process.on(sg, () => child.kill(sg));
+      child.on('error', (e) => {
+        process.stderr.write(`enforcer dispatch: could not start ${to}: ${e.message}\n`);
+        process.exit(1);
+      });
+      child.on('exit', (code, signal) => process.exit(code ?? (signal ? 128 + (process.getBuiltinModule('node:os').constants.signals[signal] ?? 0) : 1)));
+      await new Promise(() => {});
+    }
+    const r = spawnSync(process.execPath, [join(to, 'bin', 'enforcer'), 'dispatch', ...args], { stdio: 'inherit', env });
     process.exit(r.status ?? 1);
   }
   if (sub === 'preflight') process.exit(await preflight(await resolved(rest)));

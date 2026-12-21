@@ -157,6 +157,16 @@ export async function start(argv, env = process.env) {
     const { main: runtime } = await import('./dispatch/run.mjs');
     return runtime(['--graph', graph, ...argv.filter((a) => a !== graph)], env);
   }
+  const foreground = argv.includes('--foreground');
+  // A second pane for a plan that is running finds the first dispatcher's steps claimed, so preflight's frontier check would
+  // fail it with "nothing claimable": say who holds the plan before preflight, not after.
+  if (foreground) {
+    const held = await foregroundHeld(graph, argv, env);
+    if (held) {
+      process.stderr.write(held);
+      return 2;
+    }
+  }
   const res = await preflight({ graph, env, ...preflightOptions(argv) });
   for (const r of res) process.stdout.write(`${r.ok ? 'ok  ' : 'fail'}  ${r.name}: ${r.line}\n`);
   if (res.some((r) => !r.ok)) {
@@ -173,23 +183,9 @@ export async function start(argv, env = process.env) {
     /* best effort */
   }
   const old = readJson(join(dir, 'pids.json'));
-  const foreground = argv.includes('--foreground');
   if (old?.dispatcher && alive(old.dispatcher)) {
-    if (foreground) {
-      const { heldMessage } = await import('./dispatch/foreground.mjs');
-      process.stderr.write(heldMessage(graph, { host: old.host || 'this host', pid: old.dispatcher, until: 'it exits', stale: false }));
-      return 2;
-    }
     process.stderr.write(`enforcer dispatch: already running for ${graph} (pid ${old.dispatcher}); see: enforcer dispatch status ${graph}\n`);
     return 3;
-  }
-  if (foreground && !argv.includes('--takeover')) {
-    const held = await foregroundHolder(graph, env);
-    if (held) {
-      const { heldMessage } = await import('./dispatch/foreground.mjs');
-      process.stderr.write(heldMessage(graph, held));
-      return 2;
-    }
   }
   // Preflight-only flags never reach `dispatch run`, whose parser refuses what it does not know:
   // on 2026-10-27 `--allow-lint-warnings` passed preflight and then killed the dispatcher at birth.
@@ -231,6 +227,20 @@ export async function start(argv, env = process.env) {
   writeFileSync(join(dir, 'dispatcher.pid'), String(child.pid));
   process.stdout.write(`dispatching ${graph}: pid ${child.pid}. See what it is doing: enforcer dispatch status ${graph}\n`);
   return 0;
+}
+
+/**
+ * What `--foreground` says when another dispatcher already holds `graph`, else null: the dispatcher of this machine's own
+ * state dir (pids.json names a live process), or the one whose lease is on the server (unless --takeover).
+ */
+async function foregroundHeld(graph, argv, env) {
+  const { heldMessage } = await import('./dispatch/foreground.mjs');
+  const old = readJson(join(stateDir(graph, env), 'pids.json'));
+  if (old?.dispatcher && alive(old.dispatcher))
+    return heldMessage(graph, { host: old.host || 'this host', pid: old.dispatcher, until: 'it exits', stale: false });
+  if (argv.includes('--takeover')) return null;
+  const held = await foregroundHolder(graph, env);
+  return held ? heldMessage(graph, held) : null;
 }
 
 /**

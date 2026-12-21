@@ -15,6 +15,7 @@ import { startStandIn } from '../fixtures/server-e2e/stand-in-enforcer.mjs';
 import { DOT } from '../../hooks/claude/paths.mjs';
 import { foregroundOut, guardOutput, heldMessage, leaseHolder, signalExit, signalsFor } from '../../src/dispatch/foreground.mjs';
 import { LEASE_KEY } from '../../src/dispatch/lease.mjs';
+import { dispatchDir } from '../../src/dispatch/server.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLAUDE = join(ROOT, 'test', 'fixtures', 'server-e2e', 'stand-in-claude.mjs');
@@ -22,6 +23,14 @@ const KEY = `env3_${'f'.repeat(43)}`;
 chmodSync(CLAUDE, 0o755);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const alivePid = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 async function until(what, f, ms = 45_000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
     const v = await f();
@@ -80,11 +89,10 @@ const rest = (srv) => async (method, path, body) => {
 };
 
 /** Two steps that need nothing: one worker slot takes the first, so a drain shows the second is never started. */
-async function plan(srv) {
+async function plan(srv, keys = ['step-one', 'step-two']) {
   const call = rest(srv);
   const g = await call('POST', 'graphs', { slug: `fg-${Date.now()}`, name: 'Foreground plan', mode: 'dag', dependency_edge_type: 'requires' });
-  for (const key of ['step-one', 'step-two'])
-    await call('POST', `graphs/${g.id}/nodes`, { key, type: 'task', title: key, data: { acceptance: ['it is done'] } });
+  for (const key of keys) await call('POST', `graphs/${g.id}/nodes`, { key, type: 'task', title: key, data: { acceptance: ['it is done'] } });
   return g.id;
 }
 
@@ -223,7 +231,9 @@ test('the background dispatcher: SIGTERM gives the step back too', { timeout: 12
   assert.ok(!existsSync(join(d.state, 'dispatcher.out')), 'the runner tees nothing in the background: its stdout is the file the front door gives it');
 });
 
-test('a server without the stop route keeps the old report: the run is failed as orphaned', { timeout: 120_000 }, async (t) => {
+test('a server without the stop route (Lite v0.1.18) still gives the step back: reported cancelled (stopped), not failed as orphaned', {
+  timeout: 120_000,
+}, async (t) => {
   const srv = await server(t, { stopRoute: false });
   const graph = await plan(srv);
   const d = dispatcher(srv, graph);
@@ -232,17 +242,38 @@ test('a server without the stop route keeps the old report: the run is failed as
   d.p.kill('SIGTERM');
   const ex = await d.exit;
   assert.deepEqual(ex, { code: 143, signal: null }, d.log());
-  const { node, runs } = await nodeState(srv, graph, 'step-one');
-  assert.equal(node.status, 'failed', d.log());
+  const { runs } = await givenBack(srv, graph, 'step-one', d);
   assert.deepEqual(
-    runs.map((r) => [r.status, r.error]),
-    [['failed', 'graph-dispatch: orphaned: the dispatcher received SIGTERM and stopped the worker']],
+    runs.map((r) => [r.status, String(r.error).split(':')[0]]),
+    [['cancelled', 'stopped']],
   );
-  assert.match(d.log(), /this server cannot stop a run \(no cancel-request route\)/);
-  assert.equal(await leaseOf(srv, graph), null, 'lease released');
+  assert.equal(srv.requests.filter((q) => q.path.endsWith('/cancel-request')).length, 1, 'asked once, the route answered 404');
+  assert.match(d.log(), /this server has no cancel-request route: reporting each stopped run cancelled \(stopped\) without asking/);
+  assert.match(d.log(), /SIGTERM: step-one stopped -> run \S+ cancelled \(stopped\); the step is given back/);
+  assert.ok(!/orphan/.test(d.log()), 'no orphan report');
 });
 
-test('--foreground refuses to start while another dispatcher holds the graph, and says who and how to follow it', { timeout: 120_000 }, async (t) => {
+/** `enforcer dispatch <graph> --foreground [flags]`, the front door as a person types it; `more` is added to its environment. */
+function frontDoor(srv, graph, flags = [], more = {}) {
+  const home = machine(srv.url, srv.key);
+  const env = {
+    PATH: `${join(home, 'bin')}:${process.env.PATH}`,
+    HOME: home,
+    TMPDIR: process.env.TMPDIR || tmpdir(),
+    LANG: 'C.UTF-8',
+    CLAUDE_BIN: CLAUDE,
+    ...more,
+  };
+  return new Promise((res) => {
+    const p = spawn(process.execPath, [join(ROOT, 'bin', 'enforcer'), 'dispatch', graph, '--foreground', '--repo-root', home, ...flags], { env, cwd: home });
+    let out = '';
+    p.stdout.on('data', (x) => (out += x));
+    p.stderr.on('data', (x) => (out += x));
+    p.on('close', (code) => res({ code, out, home }));
+  });
+}
+
+test('--foreground refuses to start while another dispatcher holds the graph, and says who and where to look', { timeout: 120_000 }, async (t) => {
   const srv = await server(t);
   const graph = await plan(srv);
   const until = new Date(Date.now() + 600_000).toISOString();
@@ -253,19 +284,48 @@ test('--foreground refuses to start while another dispatcher holds the graph, an
     title: 'graph-dispatch lease',
     data: { dispatcher_lease: true, dispatcher: { owner: 'graph-dispatch', host: 'other-box', pid: 4242, nonce: 'n', until } },
   });
-  const home = machine(srv.url, srv.key);
-  const env = { PATH: `${join(home, 'bin')}:${process.env.PATH}`, HOME: home, TMPDIR: process.env.TMPDIR || tmpdir(), LANG: 'C.UTF-8', CLAUDE_BIN: CLAUDE };
-  const r = await new Promise((res) => {
-    const p = spawn(process.execPath, [join(ROOT, 'bin', 'enforcer'), 'dispatch', graph, '--foreground', '--repo-root', home], { env, cwd: home });
-    let out = '';
-    p.stdout.on('data', (x) => (out += x));
-    p.stderr.on('data', (x) => (out += x));
-    p.on('close', (code) => res({ code, out }));
-  });
+  const r = await frontDoor(srv, graph);
   assert.equal(r.code, 2, r.out);
   assert.match(r.out, /another dispatcher holds \S+ \(host other-box, pid 4242, lease until /);
-  assert.ok(r.out.includes(`follow it: enforcer dispatch tail ${graph}`), r.out);
+  assert.ok(r.out.includes(`see what it is doing: enforcer dispatch status ${graph}`), r.out);
+  assert.ok(!r.out.includes('dispatch tail'), `no command that does not exist yet\n${r.out}`);
   assert.ok(!r.out.includes('in the foreground: pid'), `nothing started\n${r.out}`);
+});
+
+test('--foreground says who holds the plan even when that dispatcher has claimed every step (a second pane)', { timeout: 120_000 }, async (t) => {
+  const srv = await server(t);
+  const graph = await plan(srv, ['step-one']); // one step, claimed by the first dispatcher: nothing is claimable for a second
+  const first = dispatcher(srv, graph);
+  t.after(() => first.p.kill('SIGKILL'));
+  await first.claimed('step-one');
+  const r = await frontDoor(srv, graph, ['--workers', '1', '--types', 'task']);
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /another dispatcher holds \S+ \(host \S+, pid \d+, lease until /);
+  assert.ok(r.out.includes(`pid ${first.p.pid},`), `it names the first dispatcher's pid ${first.p.pid}\n${r.out}`);
+  assert.ok(!/preflight failed|fail {2}frontier/.test(r.out), `not a failed preflight\n${r.out}`);
+  assert.ok(!r.out.includes('in the foreground: pid'), `nothing started\n${r.out}`);
+  // and the first one is untouched by it
+  assert.ok(alivePid(first.p.pid), 'the first dispatcher still runs');
+  first.p.kill('SIGTERM');
+  await first.exit;
+});
+
+test("--foreground refuses from this machine's own state when its pids.json names a live dispatcher, before it asks the server anything", {
+  timeout: 120_000,
+}, async (t) => {
+  const srv = await server(t);
+  const graph = await plan(srv);
+  const cfg = mkdtempSync(join(tmpdir(), 'enf-fg-cfg-'));
+  const env = { ENFORCER_CONFIG_HOME: cfg, ENFORCER_BASE_URL: srv.url, ENFORCER_API_KEY: srv.key };
+  const dir = dispatchDir(graph, { ...process.env, ...env });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, 'pids.json'), JSON.stringify({ dispatcher: process.pid, host: hostname(), workers: {} }));
+  const before = srv.requests?.length;
+  const r = await frontDoor(srv, graph, [], env);
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, new RegExp(`another dispatcher holds ${graph} \\(host ${hostname()}, pid ${process.pid},`));
+  assert.ok(!r.out.includes('preflight') && !r.out.includes('in the foreground: pid'), r.out);
+  if (srv.requests) assert.equal(srv.requests.length, before, 'no request reached the server');
 });
 
 test('leaseHolder: a live lease held elsewhere, never this process, never a lapsed one', () => {

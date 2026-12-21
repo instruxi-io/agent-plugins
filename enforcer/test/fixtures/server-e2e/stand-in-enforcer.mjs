@@ -3,7 +3,7 @@
 // records every request with the credential it came with, so a test can say what reached it.
 // A run can be asked to stop (POST .../runs/{r}/cancel-request), and a `cancelled` report with the error `stopped`, or
 // on a run asked to stop, gives its node back as ready (enforcer-dag rule 3); `stopRoute: false` is a server without
-// that route (404 route_not_supported), where every cancelled report cancels the node.
+// that route (404 route_not_supported) that still gives a `stopped` report's node back, as Graph Watch Lite v0.1.18 does.
 import http from 'node:http';
 
 export async function startStandIn({ key = null, stopRoute = true } = {}) {
