@@ -35,6 +35,12 @@ export const REPORT_EVERY_MS = 1000;
 export const REPORT_GAP_MS = 2000;
 /** The longest a report goes unsent while the plan pane runs: the `needs` token expires after herdr.mjs TOKEN_TTL_MS. */
 export const REPORT_REFRESH_MS = 60000;
+/**
+ * How often the plan pane sets its workspace's `needs` token again while something needs a person, whether or not its
+ * report changed. Two plan panes in one workspace share that token (the Space row), and the one that closes clears it:
+ * the one that stays puts it back within this long, not after REPORT_REFRESH_MS (seen on Herdr 0.9.5: 46 s).
+ */
+export const WORKSPACE_REASSERT_MS = 10000;
 /** How long a child has after SIGHUP before it is killed. */
 const HANGUP_GRACE_MS = 3000;
 
@@ -268,7 +274,9 @@ export function dispatcherPaneLive(stateDir, ownPane, { alive = pidAlive } = {})
  * reports for the same graph. stop() releases the report. With `tokens` (the default) it also sets the `needs` token
  * ("4 need you", herdr.mjs tokenArgs) on this pane's Agent row and on its workspace's Space row, and clears it when
  * nothing needs a person, before the report is released. Two plan panes in one workspace share the Space row's token:
- * the last to report wins, and the next report of the other puts its own back.
+ * the last to set it wins, and the one that closes clears it for both. So while something needs a person each pane sets
+ * the workspace's token again every `workspaceMs`, and the one that stays has it back within that long. Between two panes
+ * with different counts the row shows whichever set it last.
  *
  * The Space row's token outlives the pane, and a pane being closed has about twenty milliseconds: Herdr sends SIGHUP to
  * its process group twice and kills it. hangup() is for that moment: it clears the workspace token at once, from a process
@@ -284,6 +292,7 @@ export function startReporter({
   everyMs = REPORT_EVERY_MS,
   gapMs = REPORT_GAP_MS,
   refreshMs = REPORT_REFRESH_MS,
+  workspaceMs = WORKSPACE_REASSERT_MS,
   tokens = true,
   now = Date.now,
 }) {
@@ -292,16 +301,25 @@ export function startReporter({
   let lastAt = 0;
   let holding = false; // a report was sent and not released
   let needs = ''; // the `needs` token as last set; '' when it is clear
+  let needsAt = 0; // when the workspace's token was last set
   let workspaceClear = false; // hangup() has already cleared the workspace's token
   let busy = Promise.resolve();
   let stopped = false;
   const setNeeds = async (text) => {
     needs = text;
     workspaceClear = false;
+    needsAt = now();
     for (const scope of ['pane', 'workspace']) {
       const a = tokenArgs(ctx, { scope, text, seq: seq() });
       if (a) await call(ctx, a);
     }
+  };
+  // the workspace's token only: another plan pane in the workspace may have cleared it when it closed
+  const keepWorkspace = async () => {
+    if (stopped || !tokens || !needs || workspaceClear || now() - needsAt < workspaceMs) return;
+    needsAt = now();
+    const a = tokenArgs(ctx, { scope: 'workspace', text: needs, seq: seq() });
+    if (a) await call(ctx, a);
   };
   const release = async () => {
     if (!holding) return;
@@ -318,7 +336,7 @@ export function startReporter({
     }
     await call(ctx, releaseArgs(ctx, { seq: seq() }));
   };
-  const step = async () => {
+  const report = async () => {
     if (stopped) return;
     if (dispatcherReports()) return release();
     let s = null;
@@ -342,6 +360,10 @@ export function startReporter({
     }
     const want = needsText(s);
     if (tokens && (want !== needs || (want && stale))) await setNeeds(want);
+  };
+  const step = async () => {
+    await report();
+    await keepWorkspace();
   };
   const tick = () => (busy = busy.then(step, step));
   const timer = /** @type {any} */ (setInterval)(tick, everyMs);

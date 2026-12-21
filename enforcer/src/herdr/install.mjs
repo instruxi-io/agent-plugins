@@ -7,6 +7,8 @@
 // Works outside Herdr (HERDR_ENV unset: the link is global to the person's Herdr, with or without a server running) and
 // inside it (a Herdr pane).
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { runHerdr } from './herdr.mjs';
 import { MANIFEST_FILE, MIN_HERDR_VERSION, PACKAGE_ROOT, PLUGIN_ID, manifestPath, packageVersion } from './manifest.mjs';
 import { keysSnippet, sidebarSnippet } from './snippets.mjs';
@@ -31,8 +33,19 @@ export function linkFix(message, bin) {
   return `Run \`${bin} plugin link ${PACKAGE_ROOT}\` yourself to see Herdr's own output.`;
 }
 
+/**
+ * The file Herdr reads its config from, as far as the environment says: HERDR_CONFIG_PATH, else herdr/config.toml under
+ * $XDG_CONFIG_HOME (seen to follow it on Herdr 0.9.5), else ~/.config. `herdr --help` prints the one it resolved.
+ */
+export function herdrConfigFile(env = process.env) {
+  const own = String(env.HERDR_CONFIG_PATH || '').trim();
+  if (own) return own;
+  const home = String(env.HOME || env.USERPROFILE || '').trim() || homedir();
+  return join(String(env.XDG_CONFIG_HOME || '').trim() || join(home, '.config'), 'herdr', 'config.toml');
+}
+
 /** The sentences printed after the link, with the snippets. */
-export function installText(r) {
+export function installText(r, { env = process.env } = {}) {
   const L = [];
   L.push(`Herdr ${r.herdr.version} at ${r.herdr.path}`);
   L.push(
@@ -43,7 +56,8 @@ export function installText(r) {
   L.push('Herdr runs the plugin from that directory: run this again after enforcer updates and moves.');
   L.push('');
   L.push('Nothing in your Herdr config was changed. To use the keys and the sidebar rows below, paste what you want into');
-  L.push("~/.config/herdr/config.toml, then run `herdr server reload-config` (or press Herdr's prefix key, then Shift+R).");
+  L.push(`${herdrConfigFile(env)} (\`herdr --help\` prints the path your Herdr reads), then run \`herdr server reload-config\``);
+  L.push("(or press Herdr's prefix key, then Shift+R).");
   L.push('');
   L.push('# Keys: Alt reaches Herdr only when your terminal sends it as Escape plus the letter; change any key you like.');
   L.push(r.keys.trimEnd());
@@ -120,6 +134,6 @@ export async function installMain(argv, { env = process.env, out = (s) => proces
     } catch {}
   }
   const result = { ok: true, dry_run: dry, herdr: { path: found.path, version: v.version }, plugin, keys: keysSnippet(), sidebar: sidebarSnippet() };
-  out(json ? `${JSON.stringify(result, null, 2)}\n` : installText(result));
+  out(json ? `${JSON.stringify(result, null, 2)}\n` : installText(result, { env }));
   return 0;
 }

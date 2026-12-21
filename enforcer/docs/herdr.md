@@ -6,8 +6,8 @@
 
 A plan opens in Herdr in four ways, each a pane you open with one key.
 
-- **The plan** opens as a tab of its own. It is the live Graph Watch view: the plan drawn as a graph of steps, each with its name and its state beside it (a gate waiting for you says `held`, a step over its cap says `over cap`), with a header line above it that says which plan it is, whether a dispatcher is running for it, how many steps need you, and whether the live feed is connected. Press `tab` inside it to change how the plan is drawn, and `q` to close it.
-- **Needs you** opens as a popup over whatever you were doing, 80% of the window wide and 70% tall. It lists the steps that wait for a person (a held gate, a step over its cap, a review) and takes your answer as a line of text, such as `1 approve`. Type `help` for the words. Type `quit` and press Enter, or press Ctrl-C, to close it (the Esc key does not close this one: the popup reads whole lines).
+- **The plan** opens as a tab of its own. It is the live Graph Watch view: the plan drawn as a graph of steps, each with its name and its state beside it (a gate ready for your decision says `decide`, a gate held by its decision says `held`, a step over its cap says `over cap`), with a header line above it that says which plan it is, whether a dispatcher is running for it, how many steps need you, and whether the live feed is connected. Press `tab` inside it to change how the plan is drawn, and `q` to close it.
+- **Needs you** opens as a popup over whatever you were doing, 80% of the window wide and 70% tall. It lists the steps that wait for a person (a gate to decide, a gate held by its decision, a step over its cap, a review) and takes your answer as a line of text, such as `1 approve`. Type `help` for the words. Type `quit` and press Enter, or press Ctrl-C, to close it (the Esc key does not close this one: the popup reads whole lines).
 - **The log** opens as a split beside the pane you were in. It follows the dispatcher and its workers as they run. When no dispatcher is running for the plan it says so and shows what was logged before.
 - **The picker** opens as a popup too. It lists the plans on your servers, each with its server and how many need you, and opens the one you choose in a tab. It is for a workspace that has no plan set yet, or for changing plans. It remembers your choice for that workspace.
 
@@ -27,7 +27,7 @@ enforcer herdr doctor              # checks the whole setup; every failure says 
 
 If you have no Herdr, `curl -fsSL https://herdr.dev/install.sh | sh` installs it. graphwatch is a separate download from <https://github.com/instruxi-io/graphwatch/releases>: put it somewhere on your `PATH` (the doctor tells you if it is too old or cannot be found).
 
-`enforcer herdr install` does one thing to your machine: it asks Herdr to link this copy of the plugin (`herdr plugin link <directory>`). Running it again changes nothing. It never edits your Herdr config. It prints the keys and the sidebar rows below, and you paste what you want into `~/.config/herdr/config.toml` yourself. After that, run `herdr server reload-config` (or press Herdr's prefix key, then Shift+R) and Herdr takes them up.
+`enforcer herdr install` does one thing to your machine: it asks Herdr to link this copy of the plugin (`herdr plugin link <directory>`). Running it again changes nothing. It never edits your Herdr config. It prints the keys and the sidebar rows below, and you paste what you want into Herdr's config file yourself (it prints the path: `~/.config/herdr/config.toml` unless `XDG_CONFIG_HOME` or `HERDR_CONFIG_PATH` says otherwise, and `herdr --help` shows the one your Herdr reads). After that, run `herdr server reload-config` (or press Herdr's prefix key, then Shift+R) and Herdr takes them up.
 
 `enforcer herdr install --dry-run` shows what it would do without linking anything. Both commands take `--json`.
 
@@ -115,11 +115,11 @@ rows = [
 
 If your config already has a `[ui.sidebar.agents]` or `[ui.sidebar.spaces]` table, do not paste a second one (TOML does not allow a table to appear twice): add the `"$needs"` entry to the rows you already have. The agent row for the plan is narrow, which is why `$needs` has a row of its own there.
 
-The text is `4 need you`, `1 needs you`, and nothing when nothing needs you. It comes from the plan tab, which refreshes it every minute while it is open; Herdr drops it after three minutes if the tab stops refreshing it.
+The text is `4 need you`, `1 needs you`, and nothing when nothing needs you. It comes from the plan tab, which refreshes it every minute while it is open; Herdr drops it after three minutes if the tab stops refreshing it. The workspace's line is one line for the whole workspace: with two plan tabs open in it, the one that set it last decides what it says, and when one of them closes the other puts it back within ten seconds.
 
 ## If something is wrong
 
-`enforcer herdr doctor` runs eight checks and prints one line for each, with the fix under every one that fails. It exits 0 when none failed and 1 when any did, and `--json` prints the same answer as JSON (`ok`, and a `checks` list whose entries have `id`, `title`, `status`, `detail`, `fix` and `data`). It makes no request to any hosted service: the only network it touches is the Lite app on this machine. It runs the same inside Herdr and outside it. Run it inside a Herdr pane once, because a pane gets the environment Herdr itself was started with, which can differ from your shell's (a Herdr started from a desktop launcher may not see the `PATH` your shell has).
+`enforcer herdr doctor` runs eight checks and prints one line for each, with the fix under every one that fails. It exits 0 when none failed and 1 when any did, and `--json` prints the same answer as JSON (`ok`, and a `checks` list whose entries have `id`, `title`, `status`, `detail`, `fix` and `data`). It makes no request to any hosted service: the only network it touches is the Lite app on this machine. It runs the same inside Herdr and outside it. It sees the environment of the shell it runs in, and that is not always what a pane gets: Herdr starts the plugin's panes with the environment its server was started with, while your shell's startup files (nvm, asdf and the like) change `PATH` on top of that. So `node` and `graphwatch` can pass here and still not be found by a pane, which happens when Herdr is started from a desktop launcher. The `Pane commands` line says what it looked at and what to do if a pane says `node` is missing or too old: put Node 22 where Herdr's own `PATH` finds it (for example `/usr/local/bin`), or start Herdr from a terminal.
 
 A line is marked `ok`, `FAIL`, `info` (nothing is wrong, but it is worth knowing) or `skip` (it could not be checked because an earlier check failed).
 
@@ -136,6 +136,7 @@ A line is marked `ok`, `FAIL`, `info` (nothing is wrong, but it is worth knowing
 | graphwatch | `graphwatch is not on PATH` | Download graphwatch v0.13.0 or later from <https://github.com/instruxi-io/graphwatch/releases> and put it on the `PATH` Herdr's panes get. |
 | graphwatch | `graphwatch 0.12.1 is too old for this pane` | Install v0.13.0 or later. Panes need the `--status-file` option it added. A build you made from source says `dev` and is accepted when it has that option. |
 | Server | the resolver's own sentence | Run `enforcer where` in the workspace's directory: it shows where the server is read from. For a plan on this machine, start the Graph Watch Lite app. |
+| Server | `the picker has no server to list plans from` | The workspace has no plan, and neither the hosted service (you are not signed in) nor the Lite app (it is not running) is there to list plans from. Run `enforcer login`, or start the Graph Watch Lite app. |
 | Credential | `none found for <server>` | For Lite, start the app: it writes its token file when it starts. For a hosted plan, run `enforcer login`. Either way you can export `ENFORCER_API_KEY` instead. The doctor shows only where the key was found (`Lite token file`, `saved sign-in`, `ENFORCER_API_KEY`), never the key. |
 | Lite | `Graph Watch Lite is not running` | The workspace's server is on this machine and nothing answers there. Start the Graph Watch Lite app (or `gwlite serve`), then run the doctor again. |
 | Lite | `its token file is missing or empty` | Quit the app and start it again. |
@@ -144,7 +145,7 @@ A line is marked `ok`, `FAIL`, `info` (nothing is wrong, but it is worth knowing
 | Pane commands | `HERDR_ENV=1 but HERDR_BIN_PATH is not set` | Start Herdr again: a pane's environment is set when Herdr starts it. |
 | Pane commands | `Windows is not supported` | The live view needs a Unix terminal. Use Herdr on Linux or macOS (or WSL). |
 
-Two `info` lines are normal. A workspace with no `.enforcer/graph.json` says so: the plan key then opens the picker, which is the way to choose a plan. And when the workspace's server is not on this machine, the Lite line says that the Lite app is not needed.
+Two `info` lines are normal. A workspace with no `.enforcer/graph.json` and no plan picked for it says so: the plan key then opens the picker, which is the way to choose a plan, and the Server line says which servers the picker lists. The hosted service is left out of that list, with a tip, when you are not signed in to it: on a machine that only uses the Lite app that is not a failure. And when the workspace's server is not on this machine, the Lite line says that the Lite app is not needed.
 
 If a pane opens and shows an error, it stays on screen until you press a key, so you can read it. The usual errors are the ones above.
 
@@ -156,6 +157,8 @@ A pane takes its plan from the first of these that has one:
 2. the workspace's `.enforcer/graph.json`, found by looking from the workspace's directory upward: `{"graph_id": "<id>"}`, and optionally `"base_url"` to name the server;
 3. the plan you last picked for this workspace;
 4. otherwise it opens the picker.
+
+The doctor follows the same order, so its Server, Credential, Lite and Plan lines are about the server a pane for this workspace will use. For a workspace with a plan picked and no `.enforcer/graph.json` it reads the pick from Herdr's state directory for the plugin (`$XDG_STATE_HOME/herdr/plugins/instruxi.graphwatch`, or under `~/.local/state`), where it is kept; where Herdr keeps that elsewhere (it was seen on Linux only) the doctor does not see the pick and treats the workspace as having none.
 
 The server and the key come from the same place everything else in enforcer gets them, so `enforcer where` in the workspace's directory shows what a pane will use: the server, where its key is found, and whether the Lite app is running. A plan on this machine uses the Lite app's token file; a hosted one uses your sign-in. The panes are given the path of the token file, never the key, so a key never appears in a command line or in the environment of a pane.
 

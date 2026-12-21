@@ -5,30 +5,36 @@
 //   herdr         Herdr is found (HERDR_BIN_PATH, else PATH) and is the plugin's minimum version or later
 //   plugin        instruxi.graphwatch is linked into it, enabled, with no warning, and at this package's version
 //   graphwatch    graphwatch is on PATH and is v0.13.0 or later (what the panes need: --status-file, small panes, SIGHUP)
-//   server        the server this workspace's plan is on, resolved the way the dispatcher and the panes resolve it
+//   server        the server a pane for this workspace uses, found the way the panes find it (resolve.mjs): the plan in
+//                 .enforcer/graph.json, else the plan picked for the workspace; with neither, the servers the picker lists
 //   credential    where its credential is found: a label, never the value (the token file's path for the Lite app)
 //   lite          whether the Graph Watch Lite app is running and verified; a failure only when this workspace needs it
-//   plan          whether the workspace has .enforcer/graph.json (without one the Plan pane asks which plan: not a failure)
-//   pane-command  node, which every pane command starts with, is on PATH; and whether this is run inside Herdr
+//   plan          which plan the workspace has (without one the Plan pane asks which plan: not a failure)
+//   pane-command  node, which every pane command starts with, is on PATH, as this shell sees it (not as the panes' do: it
+//                 says so); and whether this is run inside Herdr
 //
 // A check ends `ok`, `fail`, `info` (a note, not a failure) or `skip` (not checked because what it needs is missing).
 // Exit 1 when any check failed. It makes no request outside this machine: the server is not asked, and the Lite app only
 // its open Health call. It never reads a key: the Lite app's token file is looked at for its size, never its content.
 import { spawnSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { checkLite, liteBaseUrl, loopbackPort, verifiedText } from '../lite-local.mjs';
 import { findProjectConfigFile } from '../project-config.mjs';
-import { resolveServer } from '../where.mjs';
-import { herdrContext } from './context.mjs';
+import { LITE_FLAG } from '../where.mjs';
+import { herdrContext, pluginStateDir } from './context.mjs';
 import { runHerdr } from './herdr.mjs';
 import { MIN_HERDR_VERSION, PACKAGE_ROOT, PLUGIN_ID, packageVersion } from './manifest.mjs';
 import { MIN_GRAPHWATCH, checkGraphwatch } from './panes.mjs';
+import { NOT_SIGNED_IN, pickSources, serverLabel } from './pick.mjs';
+import { PICKS_FILE, chooseGraph, resolveTarget } from './resolve.mjs';
 import { HERDR_INSTALL, findHerdr, herdrError, herdrVersion, versionAtLeast, which } from './tools.mjs';
 
 export const DOCTOR_HELP = `usage: enforcer herdr doctor [--json]
   checks what the Graph Watch panes need (Herdr, the linked plugin, graphwatch, the server and its credential, the Graph
   Watch Lite app, the workspace's plan, node) and prints a fix for each thing that is missing. Exit 1 when any check fails.
-  It works inside Herdr and outside it. Run it in a Herdr pane to see the PATH and environment the panes get.
+  It works inside Herdr and outside it. It sees this shell's PATH and environment, which can differ from the ones Herdr's panes
+  get (Herdr's server passes its own to them); the Pane commands line says so.
 `;
 
 export const NODE_MIN_MAJOR = 22;
@@ -156,33 +162,87 @@ async function answers(port, fetchImpl) {
   }
 }
 
-/** The server, the credential and the Lite app, from one resolution. Returns the three checks. */
-async function serverChecks(env, cwd, { fetchImpl }) {
+const START_LITE = 'Start the Graph Watch Lite app on this machine, then run doctor again.';
+
+/** What the doctor says about the Lite app, as data. */
+const liteFacts = (app) => ({
+  running: !!app.running,
+  port: app.port ?? null,
+  pid: app.running ? app.pid : null,
+  version: app.version || null,
+  verified: app.running ? app.verified : null,
+  home: app.home ?? null,
+  token_file: app.tokenFile ?? null,
+  reason: app.running ? null : app.reason,
+});
+
+/** The Lite check for an app that is running: its token file must be there (its size is looked at, the key never read). */
+function liteRunning(app) {
+  const data = liteFacts(app);
+  let tokenSize = 0;
+  try {
+    tokenSize = statSync(/** @type {string} */ (app.tokenFile)).size;
+  } catch {}
+  if (!tokenSize)
+    return check('lite', 'Lite', 'fail', `running on port ${app.port}, but its token file is missing or empty (${app.tokenFile})`, {
+      fix: 'Quit the Graph Watch Lite app and start it again; it writes the token file when it starts.',
+      data,
+    });
+  return check(
+    'lite',
+    'Lite',
+    'ok',
+    `running on port ${app.port} (pid ${app.pid}${app.version ? `, version ${app.version}` : ''}), ${verifiedText(app.verified)}`,
+    { data },
+  );
+}
+
+const credentialOf = (res) => res.credential || { source: 'none', file: null };
+const credentialText = (c) => `${c.source}${c.file ? ` (${c.file})` : ''}`;
+
+/**
+ * The server, the credential and the Lite app, resolved the way the panes resolve them (resolve.mjs): the plan this
+ * workspace has (its graph.json, else the plan picked for it) and the server that plan is on; and with no plan, the
+ * servers the picker lists (pick.mjs). Returns {choice, picksFile, checks}: the plan chosen or null, where picks are kept,
+ * and the three checks (server, credential, lite).
+ */
+async function serverChecks(env, ctx, workspace, { fetchImpl }) {
   const e = { ...env };
   delete e.GRAPH_ID; // Herdr's own environment is not a choice the person made here (resolve.mjs)
-  const res = await resolveServer({ lite: false, graph: null, env: e, cwd, fetchImpl });
-  const app = res.lite || (await checkLite({ env: e, fetchImpl }));
+  // A shell has no HERDR_PLUGIN_STATE_DIR: the plan picked for a workspace is looked for where Herdr keeps it
+  const stateDir = ctx.stateDir || pluginStateDir(PLUGIN_ID, env);
+  const pctx = { ...ctx, workspaceCwd: workspace, stateDir };
+  const picksFile = join(stateDir, PICKS_FILE);
+  const choice = chooseGraph(pctx, { env: e });
+  if (!choice) return { choice, picksFile, checks: await pickerChecks(pctx, e, fetchImpl) };
+  const t = await resolveTarget(pctx, choice, { env: e, fetchImpl });
+  return { choice, picksFile, checks: await planChecks(t.res, choice, e, fetchImpl) };
+}
+
+/** The three checks for a workspace that has a plan: the server it names, its credential, and whether the Lite app is needed. */
+async function planChecks(res, choice, env, fetchImpl) {
+  const app = res.lite || (await checkLite({ env, fetchImpl }));
   const port = res.server ? loopbackPort(res.server) : null;
-  const serverData = { server: res.server, source: res.serverSource, error: res.error };
+  const onLite = res.serverSource === LITE_FLAG; // the plan was picked on the Lite app
+  const from = choice.from === 'picked' ? 'the plan picked for this workspace' : res.serverSource;
+  const serverData = { server: res.server, source: res.serverSource, graph: choice.graph, error: res.error };
   const out = [];
 
   // server
   if (res.error) {
+    const detail = onLite ? `the plan ${choice.graph} is on the Lite app (${from}), but ${app.reason}` : res.error;
     out.push(
-      check('server', 'Server', 'fail', res.error, {
-        fix:
-          port !== null && !app.running
-            ? 'Start the Graph Watch Lite app on this machine, then run doctor again.'
-            : 'Run `enforcer where` in this directory to see where the server comes from.',
+      check('server', 'Server', 'fail', detail, {
+        fix: onLite || (port !== null && !app.running) ? START_LITE : 'Run `enforcer where` in this directory to see where the server comes from.',
         data: serverData,
       }),
     );
   } else {
-    out.push(check('server', 'Server', 'ok', `${res.server} (from ${res.serverSource})`, { data: serverData }));
+    out.push(check('server', 'Server', 'ok', `${res.server} (from ${from})`, { data: serverData }));
   }
 
   // credential
-  const cred = res.credential || { source: 'none', file: null };
+  const cred = credentialOf(res);
   const credData = { source: cred.source, file: cred.file };
   if (res.error || !res.server) out.push(check('credential', 'Credential', 'skip', 'not checked: no server was resolved', { data: credData }));
   else if (cred.source === 'none')
@@ -195,75 +255,146 @@ async function serverChecks(env, cwd, { fetchImpl }) {
         data: credData,
       }),
     );
-  else out.push(check('credential', 'Credential', 'ok', `${cred.source}${cred.file ? ` (${cred.file})` : ''}`, { data: credData }));
+  else out.push(check('credential', 'Credential', 'ok', credentialText(cred), { data: credData }));
 
   // lite
-  const liteData = {
-    running: !!app.running,
-    port: app.port ?? null,
-    pid: app.running ? app.pid : null,
-    version: app.version || null,
-    verified: app.running ? app.verified : null,
-    home: app.home ?? null,
-    token_file: app.tokenFile ?? null,
-    reason: app.running ? null : app.reason,
-  };
-  if (app.running) {
-    let tokenSize = 0;
-    try {
-      tokenSize = statSync(/** @type {string} */ (app.tokenFile)).size; // its size only: the key is never read here
-    } catch {}
-    if (!tokenSize)
+  if (app.running) out.push(liteRunning(app));
+  else if (onLite)
+    out.push(
+      check('lite', 'Lite', 'fail', `${app.reason}; the plan ${choice.graph} is on the Lite app (${from})`, {
+        fix: 'Start the Graph Watch Lite app (or `gwlite serve`), then run doctor again.',
+        data: liteFacts(app),
+      }),
+    );
+  else if (port !== null) {
+    if (!(await answers(port, fetchImpl)))
       out.push(
-        check('lite', 'Lite', 'fail', `running on port ${app.port}, but its token file is missing or empty (${app.tokenFile})`, {
-          fix: 'Quit the Graph Watch Lite app and start it again; it writes the token file when it starts.',
-          data: liteData,
+        check('lite', 'Lite', 'fail', `${app.reason}; this workspace's server is on this machine (${res.server}) and nothing answers there`, {
+          fix: 'Start the Graph Watch Lite app (or `gwlite serve`), then run doctor again.',
+          data: liteFacts(app),
         }),
       );
-    else
+    else if (res.error)
+      // the resolver refused that server (run.json names this very port and the app failed its check): it is not used as named
       out.push(
         check(
           'lite',
           'Lite',
-          'ok',
-          `running on port ${app.port} (pid ${app.pid}${app.version ? `, version ${app.version}` : ''}), ${verifiedText(app.verified)}`,
+          'fail',
+          `${app.reason}; another server answers on port ${port}, but ${res.serverSource} may not use it, since run.json names that port as the app's`,
           {
-            data: liteData,
+            fix: 'Start the Graph Watch Lite app (it writes a new run.json), or point .enforcer/graph.json at the server you mean.',
+            data: liteFacts(app),
           },
         ),
       );
-  } else if (port !== null && !(await answers(port, fetchImpl))) {
-    out.push(
-      check('lite', 'Lite', 'fail', `${app.reason}; this workspace's server is on this machine (${res.server}) and nothing answers there`, {
-        fix: 'Start the Graph Watch Lite app (or `gwlite serve`), then run doctor again.',
-        data: liteData,
-      }),
-    );
-  } else if (port !== null) {
-    out.push(
-      check('lite', 'Lite', 'info', `the Lite app is not the one on port ${port} (${app.reason}); another server answers there and is used as named`, {
-        data: liteData,
-      }),
-    );
+    else
+      out.push(
+        check('lite', 'Lite', 'info', `the Lite app is not the one on port ${port} (${app.reason}); another server answers there and is used as named`, {
+          data: liteFacts(app),
+        }),
+      );
   } else {
-    out.push(
-      check('lite', 'Lite', 'info', `${app.reason}; not needed here (this workspace uses ${res.server || 'no server'})`, {
-        data: liteData,
-      }),
-    );
+    out.push(check('lite', 'Lite', 'info', `${app.reason}; not needed here (this workspace uses ${res.server || 'no server'})`, { data: liteFacts(app) }));
   }
   return out;
 }
 
-/** Whether the workspace has .enforcer/graph.json. */
-function planCheck(cwd) {
+/**
+ * The three checks for a workspace with no plan (no graph.json, nothing picked): the Plan pane shows the picker, which lists
+ * the plans on the servers pickSources gives. The hosted service with no sign-in is not asked, so it is not a failure
+ * while another server is there to list; with nothing to list the picker has nothing to show, and that is.
+ */
+async function pickerChecks(ctx, env, fetchImpl) {
+  const sources = await pickSources(ctx, { env, fetchImpl });
+  const usable = sources.filter((s) => !s.signedOut);
+  const skipped = sources.filter((s) => s.signedOut);
+  const app = sources.find((s) => s.lite)?.res.lite || (await checkLite({ env, fetchImpl }));
+  const name = (s) => `${serverLabel(s.server, s.lite)} (${s.server})`;
+  const serverData = {
+    server: usable[0]?.server ?? null,
+    source: 'picker',
+    graph: null,
+    error: null,
+    picker: sources.map((s) => ({ server: s.server, lite: s.lite, signed_out: s.signedOut })),
+  };
+  const out = [];
+
+  // server
+  if (!usable.length)
+    out.push(
+      check(
+        'server',
+        'Server',
+        'fail',
+        `no plan is chosen for this workspace, and the picker has no server to list plans from${skipped.length ? ` (${skipped.map((s) => `${name(s)}: ${NOT_SIGNED_IN}`).join('; ')})` : ''}`,
+        {
+          fix: 'Sign in with `enforcer login` (or /enforcer:login in Claude Code), or start the Graph Watch Lite app, then run doctor again.',
+          data: { ...serverData, error: 'no server' },
+        },
+      ),
+    );
+  else
+    out.push(
+      check('server', 'Server', 'ok', `no plan is chosen for this workspace, so the picker lists the plans on ${usable.map(name).join(' and ')}`, {
+        fix: skipped.length ? `${skipped.map((s) => `${name(s)} is not listed: ${NOT_SIGNED_IN}.`).join(' ')}` : null,
+        data: serverData,
+      }),
+    );
+
+  // credential: each server the picker will ask
+  const creds = usable.map((s) => ({ server: s.server, label: serverLabel(s.server, s.lite), ...credentialOf(s.res) }));
+  const credData = {
+    source: creds[0]?.source ?? 'none',
+    file: creds[0]?.file ?? null,
+    servers: creds.map(({ server, source, file }) => ({ server, source, file })),
+  };
+  const missing = creds.filter((c) => c.source === 'none');
+  if (!usable.length) out.push(check('credential', 'Credential', 'skip', 'not checked: no server was resolved', { data: credData }));
+  else if (missing.length)
+    out.push(
+      check('credential', 'Credential', 'fail', `none found for ${missing.map((c) => c.server).join(', ')}`, {
+        fix: 'Export ENFORCER_API_KEY for that server, or sign in with `enforcer login`.',
+        data: credData,
+      }),
+    );
+  else out.push(check('credential', 'Credential', 'ok', creds.map((c) => `${c.label}: ${credentialText(c)}`).join('; '), { data: credData }));
+
+  // lite
+  if (app.running) out.push(liteRunning(app));
+  else
+    out.push(
+      check('lite', 'Lite', 'info', usable.length ? `${app.reason}; not needed here (the picker lists ${usable.map(name).join(' and ')})` : `${app.reason}`, {
+        data: liteFacts(app),
+      }),
+    );
+  return out;
+}
+
+/** Which plan this workspace has: the graph.json's, else the one picked for it, else none (the picker asks). */
+function planCheck(cwd, choice, picksFile) {
   const { file, cfg } = findProjectConfigFile(cwd);
-  const data = { dir: cwd, file, graph_id: cfg?.graph_id ? String(cfg.graph_id) : null };
-  if (!file)
+  const data = {
+    dir: cwd,
+    file,
+    graph_id: cfg?.graph_id ? String(cfg.graph_id) : null,
+    picked: choice?.from === 'picked' ? choice.graph : null,
+    picks_file: picksFile,
+  };
+  if (!file) {
+    if (choice)
+      return check(
+        'plan',
+        'Plan',
+        'ok',
+        `graph ${choice.graph} (${choice.from === 'picked' ? `the plan picked for this workspace, from ${picksFile}` : 'named by this command'})`,
+        { data },
+      );
     return check('plan', 'Plan', 'info', `no .enforcer/graph.json from ${cwd} upward: the Plan pane will ask which plan to open (the picker)`, {
       fix: 'To pin a plan to this workspace, put its id in .enforcer/graph.json: {"graph_id": "<id>"} (`enforcer where` shows what is resolved).',
       data,
     });
+  }
   if (!data.graph_id)
     return check('plan', 'Plan', 'fail', `${file} names no graph_id (or is not JSON)`, {
       fix: 'Put the plan\'s id in it: {"graph_id": "<id>"}.',
@@ -272,15 +403,17 @@ function planCheck(cwd) {
   return check('plan', 'Plan', 'ok', `graph ${data.graph_id} (from ${file})`, { data });
 }
 
-/** node on PATH (every pane command starts with it), and whether this is run inside Herdr. */
-function paneCommandCheck(env, ctx, { runSync }) {
+/**
+ * node on PATH (every pane command starts with it), and whether this is run inside Herdr. It looks at THIS process's PATH,
+ * which is not the panes': Herdr starts a plugin's panes with the environment its server was started with, and a shell
+ * in a Herdr pane has run the person's startup files on top of that (nvm, asdf and the like), so node 22 here says nothing
+ * about the node a pane gets (seen on Herdr 0.9.5: the doctor passed node 22 in a shell pane while the plan pane ran
+ * /usr/bin/node 20). Nothing here can see the server's environment, so the check says what it looked at and why that is not
+ * proof, and ends with a tip.
+ */
+function paneCommandCheck(env, ctx, { runSync, platform }) {
   const node = which('node', env);
-  const data = { node, node_version: null, inside_herdr: ctx.inHerdr, herdr_env: env.HERDR_ENV || null, pane_id: ctx.paneId, platform: process.platform };
-  if (process.platform === 'win32')
-    return check('pane-command', 'Pane commands', 'fail', "Windows is not supported: the viewer's live view needs stty", {
-      fix: 'Use Herdr on Linux or macOS (or WSL).',
-      data,
-    });
+  const data = { node, node_version: null, inside_herdr: ctx.inHerdr, herdr_env: env.HERDR_ENV || null, pane_id: ctx.paneId, platform };
   if (!node)
     return check('pane-command', 'Pane commands', 'fail', 'node is not on PATH: every pane command of the plugin starts with `node bin/enforcer ...`', {
       fix: `Install Node ${NODE_MIN_MAJOR} or later and put it on the PATH Herdr's panes get (a Herdr started from a desktop launcher may not have your shell's PATH: restart it from a terminal).`,
@@ -300,38 +433,55 @@ function paneCommandCheck(env, ctx, { runSync }) {
       fix: "Start Herdr again (`herdr`); a pane's environment is set when Herdr starts it.",
       data,
     });
-  const where = envState
-    ? `inside Herdr (HERDR_ENV=1${ctx.paneId ? `, pane ${ctx.paneId}` : ''}): this is the environment the panes get`
-    : "not inside Herdr (HERDR_ENV is not set): checked with this shell's PATH; run doctor in a Herdr pane to check the PATH the panes get";
-  return check('pane-command', 'Pane commands', 'ok', `node ${data.node_version} at ${node}; ${where}`, { data });
+  const where = envState ? `inside Herdr (HERDR_ENV=1${ctx.paneId ? `, pane ${ctx.paneId}` : ''})` : 'not inside Herdr (HERDR_ENV is not set)';
+  return check('pane-command', 'Pane commands', 'ok', `node ${data.node_version} at ${node}, from this shell's PATH; ${where}`, {
+    fix: `A pane gets the PATH Herdr's server was started with, not what this shell's startup files (nvm, asdf) make of it, so it can find another node, or none (a Herdr started from a desktop launcher does). If a pane says node is missing or older than ${NODE_MIN_MAJOR}, put node ${NODE_MIN_MAJOR} or later where that PATH finds it (for example /usr/local/bin), or restart Herdr from a terminal.`,
+    data,
+  });
 }
 
 // ---- the run
 
 /**
  * Run every check. Returns {ok, plugin, version, inside_herdr, workspace, checks}.
- * `run` runs a Herdr command (runHerdr); `runSync` is spawnSync; both can be replaced in a test.
+ * `run` runs a Herdr command (runHerdr); `runSync` is spawnSync; both can be replaced in a test, and so can `platform`.
  */
-export async function runDoctor({ env = process.env, cwd = null, fetchImpl = globalThis.fetch, run = runHerdr, runSync = spawnSync } = {}) {
+export async function runDoctor({
+  env = process.env,
+  cwd = null,
+  fetchImpl = globalThis.fetch,
+  run = runHerdr,
+  runSync = spawnSync,
+  platform = process.platform,
+} = {}) {
   const ctx = herdrContext(env);
   const workspace = ctx.workspaceCwd || cwd || process.cwd();
+  const summary = { plugin: PLUGIN_ID, version: packageVersion(), inside_herdr: ctx.inHerdr, workspace };
+  // like install, say so once and up front: the checks after it would only list what a Windows machine cannot have
+  if (platform === 'win32')
+    return {
+      ok: false,
+      ...summary,
+      checks: [
+        check('platform', 'Platform', 'fail', "Windows is not supported: the viewer's live view needs stty", {
+          fix: 'Use Herdr on Linux or macOS (or WSL).',
+          data: { platform },
+        }),
+      ],
+    };
   const h = await herdrCheck(env, { run });
+  const pluginResult = await pluginCheck(h.bin, env, { run });
+  const gw = graphwatchCheck(env, { runSync });
+  const server = await serverChecks(env, ctx, workspace, { fetchImpl });
   const checks = [
     h.c,
-    await pluginCheck(h.bin, env, { run }),
-    graphwatchCheck(env, { runSync }),
-    ...(await serverChecks(env, workspace, { fetchImpl })),
-    planCheck(workspace),
-    paneCommandCheck(env, ctx, { runSync }),
+    pluginResult,
+    gw,
+    ...server.checks,
+    planCheck(workspace, server.choice, server.picksFile),
+    paneCommandCheck(env, ctx, { runSync, platform }),
   ];
-  return {
-    ok: !checks.some((c) => c.status === 'fail'),
-    plugin: PLUGIN_ID,
-    version: packageVersion(),
-    inside_herdr: ctx.inHerdr,
-    workspace,
-    checks,
-  };
+  return { ok: !checks.some((c) => c.status === 'fail'), ...summary, checks };
 }
 
 const LABEL = { ok: '  ok ', fail: ' FAIL', info: ' info', skip: ' skip' };

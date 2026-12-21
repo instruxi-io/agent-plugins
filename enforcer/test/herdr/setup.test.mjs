@@ -49,8 +49,10 @@ Object.assign(process.env, {
   ENFORCER_CONFIG_HOME: join(HOME, '.config', 'enforcer'),
   GOVERNOR_HOME: join(HOME, '.governor'),
 });
-const { runDoctor, doctorText, doctorMain, fill } = await import('../../src/herdr/doctor.mjs');
-const { installMain, linkFix } = await import('../../src/herdr/install.mjs');
+const { DOCTOR_HELP, runDoctor, doctorText, doctorMain, fill } = await import('../../src/herdr/doctor.mjs');
+const { herdrConfigFile, installMain, linkFix } = await import('../../src/herdr/install.mjs');
+const { pluginStateDir } = await import('../../src/herdr/context.mjs');
+const { savePick } = await import('../../src/herdr/resolve.mjs');
 const { ACTION_KEYS, keysSnippet, qualified, sidebarSnippet } = await import('../../src/herdr/snippets.mjs');
 const { findHerdr, herdrError, versionAtLeast, which } = await import('../../src/herdr/tools.mjs');
 const { ACTIONS, MIN_HERDR_VERSION, PLUGIN_ID } = await import('../../src/herdr/manifest.mjs');
@@ -70,13 +72,15 @@ const WS_BAD = join(D, 'ws-bad'); // a graph.json with no graph_id
 const WS_DEAD = join(D, 'ws-dead'); // graph.json naming a loopback port nothing answers on
 const WS_DEV = join(D, 'ws-dev'); // graph.json naming a loopback server that is not Graph Watch Lite
 const WS_HOSTED = join(D, 'ws-hosted'); // graph.json naming no server: the saved sign-in's
+const WS_STALE = join(D, 'ws-stale'); // graph.json naming the port a dead Lite app had, where a dev server now answers
+const WS_PICK = join(D, 'ws-pick'); // no graph.json: plans are picked for it by the tests
 const REC = join(D, 'rec');
 let lite;
 let dev;
 let deadPort;
 
 before(async () => {
-  for (const d of [REC, NOLITE, NODEBIN, NONODE, WS_NOPLAN]) mkdirSync(d, { recursive: true });
+  for (const d of [REC, NOLITE, NODEBIN, NONODE, WS_NOPLAN, WS_PICK]) mkdirSync(d, { recursive: true });
   writeFakes(BIN);
   writeFakes(BIN_GW, { herdr: false });
   writeFakes(BIN_HERDR, { graphwatch: false });
@@ -105,6 +109,7 @@ before(async () => {
   graphJson(WS_DEAD, { graph_id: 'g-1', base_url: `http://127.0.0.1:${deadPort}` });
   graphJson(WS_DEV, { graph_id: 'g-1', base_url: `http://127.0.0.1:${dev.address().port}` });
   graphJson(WS_HOSTED, { graph_id: 'g-1' });
+  graphJson(WS_STALE, { graph_id: 'g-1', base_url: `http://127.0.0.1:${dev.address().port}` });
 });
 
 after(async () => {
@@ -272,9 +277,21 @@ test('install links this copy of the package, prints the keys and the sidebar ro
   assert.ok(out.includes(keysSnippet().trimEnd()), 'the keys are printed as they are');
   assert.ok(out.includes(sidebarSnippet().trimEnd()), 'the sidebar rows are printed as they are');
   assert.match(out, /Nothing in your Herdr config was changed/);
+  assert.ok(out.includes(`${join(HOME, '.config', 'herdr', 'config.toml')} (`), 'the real config path is named, not a guess at ~');
   assert.match(out, /enforcer herdr doctor/);
   assert.deepEqual(readdirSync(HOME, { recursive: true }).sort(), before, 'nothing was written under the home directory');
   assert.ok(!existsSync(join(HOME, '.config', 'herdr')), 'no Herdr config was created');
+});
+
+test('install names the file to paste into: HERDR_CONFIG_PATH, else under XDG_CONFIG_HOME, else ~/.config', { skip: SKIP }, async () => {
+  assert.equal(herdrConfigFile({ HERDR_CONFIG_PATH: '/c/h.toml', XDG_CONFIG_HOME: '/x', HOME: '/h' }), '/c/h.toml');
+  assert.equal(herdrConfigFile({ XDG_CONFIG_HOME: '/x', HOME: '/h' }), '/x/herdr/config.toml');
+  assert.equal(herdrConfigFile({ HOME: '/h' }), '/h/.config/herdr/config.toml');
+  const xdg = join(D, 'xdg-config');
+  const r = await install([], { XDG_CONFIG_HOME: xdg }, 'install-xdg');
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.includes(join(xdg, 'herdr', 'config.toml')));
+  assert.ok(!r.out.includes('~/.config/herdr'), 'not the default when the environment says another');
 });
 
 test('install --dry-run links nothing and prints the same snippets; --json has one shape', { skip: SKIP }, async () => {
@@ -376,6 +393,7 @@ test('doctor on a machine that is set up: every check ok, exit 0', { skip: SKIP 
   const text = doctorText(d);
   assert.match(text, /All checks passed\./);
   assert.ok(!/ FAIL\]/.test(text) && !/fix:/.test(text));
+  assert.match(text, /tip: A pane gets the PATH Herdr's server was started with/, 'the node line says what it could not look at');
 });
 
 test('doctor inside Herdr (HERDR_ENV=1) says so, and checks the same things', { skip: SKIP }, async () => {
@@ -384,6 +402,19 @@ test('doctor inside Herdr (HERDR_ENV=1) says so, and checks the same things', { 
   assert.equal(d.inside_herdr, true);
   assert.match(check(d, 'pane-command').detail, /inside Herdr \(HERDR_ENV=1, pane w1:p4\)/);
   assert.equal(check(d, 'pane-command').data.inside_herdr, true);
+  // A shell in a pane has run the person's startup files (nvm and the like) on top of Herdr's own environment, and a pane
+  // command is started by the server with the server's: what this process sees is not what the panes get, so it must not
+  // say it is (seen on Herdr 0.9.5: node 22 passed in a shell pane, and the plan pane ran /usr/bin/node 20)
+  for (const x of [d, await doctor({})]) {
+    const c = check(x, 'pane-command');
+    assert.match(c.detail, /^node 22\.12\.0 at .*, from this shell's PATH; /);
+    assert.ok(!/environment the panes get|PATH the panes get/.test(c.detail), 'no claim to see the panes');
+    assert.equal(c.status, 'ok');
+    assert.match(c.fix, /A pane gets the PATH Herdr's server was started with, not what this shell's startup files \(nvm, asdf\) make of it/);
+    assert.match(c.fix, /restart Herdr from a terminal/);
+  }
+  assert.ok(!/panes get/.test(DOCTOR_HELP), 'the help does not promise the panes environment either');
+  assert.match(DOCTOR_HELP, /this shell's PATH and environment, which can differ/);
   // a Herdr that says it is here but gives no binary to call back
   const no = await doctor({ HERDR_ENV: '1', HERDR_BIN_PATH: undefined, PATH: [BIN, NODEBIN].join(delimiter) });
   assert.equal(check(no, 'pane-command').status, 'fail');
@@ -503,6 +534,153 @@ test('doctor server and credential: from the workspace, as a label and never the
   assert.equal(check(devServer, 'server').status, 'ok');
   assert.equal(check(devServer, 'credential').status, 'fail', 'it has no key of its own here');
   assert.match(check(devServer, 'credential').fix, /Graph Watch Lite app.*or export ENFORCER_API_KEY/);
+});
+
+test('doctor with no graph.json resolves as the panes do: a Lite-only machine passes with no hosted sign-in', { skip: SKIP }, async () => {
+  // the Lite app is running and verified; there is no sign-in to the hosted service and no graph.json: the Plan pane shows the
+  // picker, which lists the Lite plans, and does not ask the hosted service
+  const lonly = await doctor({}, WS_NOPLAN);
+  assert.equal(lonly.ok, true, doctorText(lonly));
+  assert.deepEqual(statuses(lonly), {
+    herdr: 'ok',
+    plugin: 'ok',
+    graphwatch: 'ok',
+    server: 'ok',
+    credential: 'ok',
+    lite: 'ok',
+    plan: 'info',
+    'pane-command': 'ok',
+  });
+  const server = check(lonly, 'server');
+  assert.match(
+    server.detail,
+    new RegExp(`^no plan is chosen for this workspace, so the picker lists the plans on Lite \\(http://127\\.0\\.0\\.1:${lite.port}\\)$`),
+  );
+  assert.match(server.fix, /^hosted \(https:\/\/api\.instruxi\.dev\) is not listed: not signed in \(run `enforcer login`\), so it was not asked\.$/);
+  assert.equal(server.data.source, 'picker');
+  assert.deepEqual(
+    server.data.picker.map((p) => [p.lite, p.signed_out]).sort(),
+    [
+      [false, true],
+      [true, false],
+    ],
+    'the Lite app is listed; the hosted service is there, not signed in, and not asked',
+  );
+  assert.equal(check(lonly, 'credential').detail, `Lite: Lite token file (${lite.tokenFile})`);
+  const text = doctorText(lonly);
+  assert.ok(!/FAIL/.test(text) && !/Sign in with/.test(text), 'a Lite-only user is not told to sign in to hosted');
+  assert.ok(!JSON.stringify(lonly).includes(TOKEN));
+  assert.match(text, /tip: hosted \(https:\/\/api\.instruxi\.dev\) is not listed/);
+
+  // the hosted service with a sign-in, and the Lite app: the picker lists both
+  const both = await doctor({ ENFORCER_API_KEY: ENV_KEY }, WS_NOPLAN);
+  assert.equal(both.ok, true, doctorText(both));
+  assert.match(
+    check(both, 'server').detail,
+    /lists the plans on Lite \(http:\/\/127\.0\.0\.1:\d+\) and hosted \(https:\/\/api\.instruxi\.dev\)$|lists the plans on hosted \(https:\/\/api\.instruxi\.dev\) and Lite/,
+  );
+  assert.ok(!JSON.stringify(both).includes(ENV_KEY));
+
+  // nothing for the picker to list: no Lite app, no sign-in. That does fail, and says what to do
+  const nothing = await doctor({ GWLITE_HOME: NOLITE }, WS_NOPLAN);
+  assert.equal(nothing.ok, false);
+  assert.equal(check(nothing, 'server').status, 'fail');
+  assert.match(check(nothing, 'server').detail, /the picker has no server to list plans from \(hosted \(https:\/\/api\.instruxi\.dev\): not signed in/);
+  assert.match(check(nothing, 'server').fix, /Sign in with `enforcer login`.*or start the Graph Watch Lite app/);
+  assert.equal(check(nothing, 'credential').status, 'skip');
+  assert.equal(check(nothing, 'lite').status, 'info');
+  assert.equal(statuses(nothing).plan, 'info');
+});
+
+test('doctor with a plan picked for the workspace uses the pick, as the panes do', { skip: SKIP }, async () => {
+  const stateDir = pluginStateDir(PLUGIN_ID, env());
+  assert.equal(stateDir, join(HOME, '.local', 'state', 'herdr', 'plugins', PLUGIN_ID));
+  const ctx = { workspaceCwd: WS_PICK, workspaceId: null, stateDir };
+  // a plan on the Lite app
+  assert.equal(savePick(ctx, { graph: 'g-picked', base: null, lite: true }), true);
+  const onLite = await doctor({}, WS_PICK);
+  assert.equal(onLite.ok, true, doctorText(onLite));
+  assert.match(check(onLite, 'server').detail, new RegExp(`^http://127\\.0\\.0\\.1:${lite.port} \\(from the plan picked for this workspace\\)$`));
+  assert.equal(check(onLite, 'server').data.graph, 'g-picked');
+  assert.equal(check(onLite, 'credential').detail, `Lite token file (${lite.tokenFile})`);
+  assert.equal(check(onLite, 'lite').status, 'ok');
+  assert.equal(check(onLite, 'plan').status, 'ok');
+  assert.equal(check(onLite, 'plan').detail, `graph g-picked (the plan picked for this workspace, from ${join(stateDir, 'picks.json')})`);
+  assert.equal(check(onLite, 'plan').data.picked, 'g-picked');
+  // the Lite app has quit: a pane would open the pick and fail, and so does the doctor
+  const quit = await doctor({ GWLITE_HOME: NOLITE }, WS_PICK);
+  assert.equal(quit.ok, false);
+  assert.equal(check(quit, 'server').status, 'fail');
+  assert.match(
+    check(quit, 'server').detail,
+    /^the plan g-picked is on the Lite app \(the plan picked for this workspace\), but Graph Watch Lite is not running/,
+  );
+  assert.equal(check(quit, 'server').fix, 'Start the Graph Watch Lite app on this machine, then run doctor again.');
+  assert.equal(check(quit, 'credential').status, 'skip');
+  assert.equal(check(quit, 'lite').status, 'fail');
+  assert.match(check(quit, 'lite').fix, /Start the Graph Watch Lite app/);
+  // a pick on the hosted service, with no sign-in: that one does fail, because the pane would open it and be refused
+  assert.equal(savePick(ctx, { graph: 'g-hosted', base: 'https://api.instruxi.dev', lite: false }), true);
+  const hosted = await doctor({}, WS_PICK);
+  assert.equal(check(hosted, 'server').status, 'ok');
+  assert.match(check(hosted, 'server').detail, /^https:\/\/api\.instruxi\.dev \(from the plan picked for this workspace\)$/);
+  assert.equal(check(hosted, 'credential').status, 'fail');
+  assert.match(check(hosted, 'credential').fix, /Sign in with `enforcer login`/);
+  // a graph.json wins over a pick (resolve.mjs order), and a pick kept where XDG_STATE_HOME says is found there
+  const other = join(D, 'xdg-state');
+  assert.equal(pluginStateDir(PLUGIN_ID, { HOME, XDG_STATE_HOME: other }), join(other, 'herdr', 'plugins', PLUGIN_ID));
+  assert.equal(pluginStateDir(PLUGIN_ID, { HOME, XDG_STATE_HOME: other, HERDR_PLUGIN_STATE_DIR: '/own' }), '/own', "a plugin's own directory, when it has one");
+  assert.equal(savePick({ ...ctx, stateDir: join(other, 'herdr', 'plugins', PLUGIN_ID) }, { graph: 'g-xdg', base: null, lite: true }), true);
+  const viaXdg = await doctor({ XDG_STATE_HOME: other }, WS_PICK);
+  assert.equal(check(viaXdg, 'plan').data.picked, 'g-xdg');
+  assert.equal(check(viaXdg, 'plan').data.picks_file, join(other, 'herdr', 'plugins', PLUGIN_ID, 'picks.json'));
+  const pinned = await doctor({}, WS);
+  assert.equal(check(pinned, 'plan').data.picked, null);
+  assert.match(check(pinned, 'plan').detail, /^graph g-1 \(from .*graph\.json\)$/);
+});
+
+test('doctor: a stale run.json with another server on its port fails the Lite check too, not "used as named"', { skip: SKIP }, async () => {
+  // run.json names a port whose process has ended, and a dev server (not the app) now answers on that port. The resolver
+  // refuses it for a graph.json that names it; the Lite line must not say the server is used.
+  const home = join(D, 'stale-dev-lite');
+  const port = dev.address().port;
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'run.json'), JSON.stringify({ pid: 2 ** 22 + 12345, port, started_at: 'then', version: 'old', instance: 'x' }));
+  writeFileSync(join(home, 'token'), `${TOKEN}\n`);
+  const d = await doctor({ GWLITE_HOME: home }, WS_STALE);
+  assert.equal(check(d, 'server').status, 'fail');
+  assert.match(
+    check(d, 'server').detail,
+    /graph\.json names http:\/\/127\.0\.0\.1:\d+, but Graph Watch Lite is not running \(run\.json names process \d+, which has ended\)/,
+  );
+  assert.equal(check(d, 'credential').status, 'skip');
+  assert.equal(check(d, 'lite').status, 'fail', 'the two lines do not contradict each other');
+  assert.match(
+    check(d, 'lite').detail,
+    new RegExp(`another server answers on port ${port}, but .*graph\\.json may not use it, since run\\.json names that port as the app's`),
+  );
+  assert.ok(!/used as named/.test(check(d, 'lite').detail));
+  assert.match(check(d, 'lite').fix, /Start the Graph Watch Lite app \(it writes a new run\.json\)/);
+  assert.equal(d.ok, false);
+  assert.ok(!JSON.stringify(d).includes(TOKEN));
+  // with no run.json for that port, a dev server is used as named, and the Lite line says so
+  const named = await doctor({ GWLITE_HOME: NOLITE }, WS_STALE);
+  assert.equal(check(named, 'server').status, 'ok');
+  assert.equal(check(named, 'lite').status, 'info');
+  assert.match(check(named, 'lite').detail, /another server answers there and is used as named/);
+});
+
+test('doctor on Windows says so once, as install does, and checks nothing else', { skip: SKIP }, async () => {
+  const d = await runDoctor({ env: env({}, 'win'), cwd: WS, platform: 'win32' });
+  assert.equal(d.ok, false);
+  assert.deepEqual(
+    d.checks.map((c) => [c.id, c.status]),
+    [['platform', 'fail']],
+  );
+  assert.match(d.checks[0].detail, /^Windows is not supported/);
+  assert.match(d.checks[0].fix, /Linux or macOS/);
+  assert.equal(pluginCalls('win').length, 0, 'Herdr was not asked anything');
+  assert.match(doctorText(d), /1 of 1 checks failed: Platform\.\n$/);
 });
 
 test('doctor lite: running and verified, running with an older id, not running when needed, not needed, no token', { skip: SKIP }, async () => {
@@ -948,6 +1126,70 @@ test('the reporter sets no token with nothing needing you, and none when told no
     calls2.map((a) => a[1]),
     ['report-agent', 'release-agent'],
   );
+});
+
+test('two plan panes in one workspace: the one that stays puts the workspace token back soon after the other closes', { skip: SKIP }, async () => {
+  const dir = mkdtempSync(join(D, 'tok4-'));
+  const status = (name, o) => {
+    const f = join(dir, name);
+    writeFileSync(f, JSON.stringify(o));
+    return f;
+  };
+  const row = { token: '' }; // what Herdr shows on the workspace's Space row
+  const mk = (pane, f, calls) =>
+    startReporter({
+      ctx: { paneId: pane, workspaceId: 'w1' },
+      statusFile: f,
+      call: async (_c, a) => {
+        calls.push(a);
+        if (a[0] === 'workspace' && a[1] === 'report-metadata') row.token = a.includes('--clear-token') ? '' : a[a.indexOf('--token') + 1];
+        return { ok: true, out: '', err: '' };
+      },
+      now: () => t,
+      everyMs: 1e9,
+    });
+  let t = 3_000_000;
+  const needsFour = { needs_you: 4, running: 0, done: 1, total: 8, state: 'needs_you' };
+  const callsA = [];
+  const callsB = [];
+  const A = mk('w1:p1', status('a.json', needsFour), callsA);
+  const B = mk('w1:p2', status('b.json', needsFour), callsB);
+  await A.tick();
+  await B.tick();
+  assert.equal(row.token, 'needs=4 need you');
+  // A closes: it clears the row for both
+  await A.stop();
+  assert.equal(row.token, '', "the closing pane cleared the workspace's token");
+  const sent = callsB.length;
+  // B is not told; within the interval it sends nothing
+  t += 4000;
+  await B.tick();
+  assert.equal(callsB.length, sent, 'nothing is sent while the interval has not passed');
+  assert.equal(row.token, '');
+  // after the interval it sets the workspace token again (that one only: its own pane's token is still there)
+  t += 7000;
+  await B.tick();
+  assert.equal(row.token, 'needs=4 need you', 'the pane that stayed has the Space row back within ten seconds');
+  const again = callsB.slice(sent);
+  assert.deepEqual(
+    again.map((a) => `${a[0]} ${a[1]}`),
+    ['workspace report-metadata'],
+  );
+  // and not more often than that
+  t += 3000;
+  await B.tick();
+  assert.equal(callsB.length, sent + 1);
+  // with nothing needing a person there is nothing to put back
+  writeFileSync(join(dir, 'b.json'), JSON.stringify({ needs_you: 0, running: 1, done: 2, total: 8, state: 'running' }));
+  t += 3000;
+  await B.tick();
+  assert.equal(row.token, '', 'cleared');
+  const quiet = callsB.length;
+  t += 30_000;
+  await B.tick();
+  assert.equal(callsB.length, quiet, 'a clear token is not set again');
+  await B.stop();
+  for (const a of [...callsA, ...callsB]) assert.ok(!a.join(' ').includes(TOKEN));
 });
 
 test('the plan pane sets the needs token on its pane and workspace, and clears it before it releases (SIGHUP)', { skip: SKIP }, async () => {
