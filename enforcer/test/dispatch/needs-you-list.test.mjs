@@ -1,0 +1,169 @@
+// `node --test test/dispatch/needs-you-list.test.mjs`: the one list of what needs a person (plan section 5.2) that
+// `--attend` and `enforcer dispatch status` both build with attentionItems, and the commands that answer it.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  DEFAULT_REVIEW_ACTIONS,
+  REVIEW_ACTIONS,
+  answerCommand,
+  attentionItems,
+  capFlag,
+  itemActions,
+  itemJson,
+  needsYou,
+  reviewActions,
+  reviewRowsFromNodes,
+} from '../../src/dispatch/attention.mjs';
+
+const spec = JSON.parse(readFileSync(new URL('../../lib/api/spec/graph.json', import.meta.url), 'utf8')).components.schemas;
+const hostedKinds = spec['internal_review.Item'].properties.kind.enum;
+const hostedActions = spec['internal_review.ResolveRequest'].properties.action.enum;
+
+// The table of what each review kind accepts is kept here by hand, for a queue row that lists no actions of its own (the
+// hosted service's). It is checked against the hosted service's own spec, which the plugin carries (lib/api/spec). The
+// shared set of review kinds with their actions (enforcer-dag spec/statuses.json `review_kind`, plan WP0.2 part a) is not
+// published yet; when it is, compare with it here as well.
+test('REVIEW_ACTIONS has exactly the review kinds the hosted spec lists', () => {
+  assert.deepEqual([...Object.keys(REVIEW_ACTIONS)].sort(), [...hostedKinds].sort());
+});
+
+test('every action REVIEW_ACTIONS offers is one the resolve route accepts, and `override` is the only one it never offers', () => {
+  const offered = new Set(Object.values(REVIEW_ACTIONS).flat());
+  for (const a of offered) assert.ok(hostedActions.includes(a), `${a} is not a resolve action in the hosted spec`);
+  // override answers a validation run's own row (run:<id>), never one of the kinds above
+  assert.deepEqual(hostedActions.filter((a) => !offered.has(a)).sort(), ['override']);
+  for (const a of DEFAULT_REVIEW_ACTIONS) assert.ok(hostedActions.includes(a), `the fallback ${a} is a resolve action`);
+});
+
+test('an over-cap step can be answered: continue needs the raised cap, split does not', () => {
+  assert.deepEqual(REVIEW_ACTIONS.node_over_cap, ['continue', 'split']);
+  const [i] = needsYou([], [{ id: 'node_over_cap:r1', node_key: 'capped', kind: 'node_over_cap', reason: 'over cap: max_turns 1 exceeded: 2 turns' }]);
+  assert.equal(answerCommand(i, 'G'), 'graphwatch resolve G node_over_cap:r1 continue --max-turns <n>|split --note "<why>"');
+  assert.deepEqual(itemActions(i), ['continue', 'split'], 'the actions are the server words; the flag is only in the command');
+  // the row's own list wins, and a list without continue prints no cap
+  const [only] = needsYou([], [{ id: 'node_over_cap:r2', node_key: 'c', kind: 'node_over_cap', actions: ['split'] }]);
+  assert.equal(answerCommand(only, 'G'), 'graphwatch resolve G node_over_cap:r2 split --note "<why>"');
+  // the cap that fired names the flag; a dollar cap is raised in dollars
+  assert.equal(capFlag({ over_cap: { reason: 'max_usd 0.5 exceeded: 0.61' } }), '--max-usd <usd>');
+  assert.equal(capFlag({ reason: 'over cap: max_turns 1 exceeded: 2 turns' }), '--max-turns <n>');
+  assert.equal(capFlag({ over_cap: { caps: { max_usd: 2 } } }), '--max-usd <usd>');
+  assert.equal(capFlag({ over_cap: { caps: { max_usd: 2, max_turns: 9 } } }), '--max-turns <n>');
+  assert.equal(capFlag({}), '--max-turns <n>');
+  const [usd] = needsYou([], [{ id: 'node_over_cap:r3', node_key: 'c', kind: 'node_over_cap', reason: 'over cap: max_usd 1 exceeded' }]);
+  assert.match(answerCommand(usd, 'G', 'gw'), /^gw resolve G node_over_cap:r3 continue --max-usd <usd>\|split /);
+  // another kind that happens to list `continue` is not given a cap it did not ask for
+  const [other] = needsYou([], [{ id: 'x:1', node_key: 'n', kind: 'something_new', actions: ['continue'] }]);
+  assert.equal(answerCommand(other, 'G'), 'graphwatch resolve G x:1 continue --note "<why>"');
+});
+
+test('the answer command and its JSON form are the same words', () => {
+  const rows = [
+    { id: 'v:1', node_key: 'a', kind: 'verdict_pending' },
+    { id: 'w:1', node_key: 'b', kind: 'rejections_exhausted', actions: ['retry'] },
+    { id: 'u:1', node_key: 'c', kind: 'something_new' },
+  ];
+  const gate = { id: 'g1', key: 'sign-off', type: 'gate', status: 'active', data: { options: ['ship', 'hold'] } };
+  const items = needsYou([gate], rows, new Set(['g1']));
+  assert.equal(items.length, 4);
+  for (const i of items) {
+    const j = itemJson(i, 'G');
+    assert.equal(j.answer, answerCommand(i, 'G'));
+    assert.deepEqual(j.actions, itemActions(i));
+    assert.equal(j.kind, i.kind);
+    assert.equal(j.ref, i.ref);
+    assert.equal(j.id, i.id);
+  }
+  assert.deepEqual(itemJson(items[0], 'G').actions, ['approve', 'reject'], "a kind's actions");
+  assert.deepEqual(itemJson(items[2], 'G').actions, DEFAULT_REVIEW_ACTIONS, 'the old list for a kind nobody knows');
+  assert.deepEqual(itemJson(items[3], 'G').actions, ['ship', 'hold'], "a gate's own options");
+  assert.equal(itemJson(items[3], 'G').item, null);
+  // a server that takes no decisions over its API: no command, and where to answer
+  assert.deepEqual((({ answer, instead }) => ({ answer, instead }))(itemJson(items[0], 'G', { instead: 'answer it in the app' })), {
+    answer: null,
+    instead: 'answer it in the app',
+  });
+});
+
+test('a row worked out from a status has no item id: its answer is the inbox', () => {
+  const rows = reviewRowsFromNodes([
+    { key: 'v', status: 'verifying' },
+    { key: 'n', status: 'needs_review' },
+    { key: 'j', status: 'running', verdict: { state: 'rejected' } },
+    { key: 'ok', status: 'running' },
+    { key: 'done', status: 'done', verdict: { state: 'rejected' } },
+  ]);
+  assert.deepEqual(
+    rows.map((r) => r.node_key),
+    ['v', 'n', 'j'],
+  );
+  const [i] = needsYou([], rows);
+  assert.equal(i.item, null);
+  assert.equal(answerCommand(i, 'G'), 'graphwatch inbox G');
+  assert.equal(itemJson(i, 'G').item, null);
+  assert.equal(itemJson(i, 'G').local, true);
+});
+
+test('the list is review rows, then gates on the frontier, then held gates, then any other held entry', async () => {
+  const nodes = [
+    { id: 'n1', key: 'ship', type: 'gate', status: 'active', data: { options: ['ship', 'hold'] } },
+    { id: 'n2', key: 'budget', type: 'gate', status: 'blocked', data: { options: ['yes', 'no'], proceed: ['yes'] } },
+    { id: 'n3', key: 'flaky', type: 'task', status: 'needs_review' },
+    { id: 'n4', key: 'capped', type: 'task', status: 'running' },
+    { id: 'n5', key: 'odd', type: 'task', status: 'blocked' },
+    { id: 'n6', key: 'later', type: 'gate', status: 'active' },
+  ];
+  const frontier = Object.assign([nodes[0]], {
+    held: [
+      { node_id: 'n2', key: 'budget', why: 'gate_held' },
+      { node_id: 'n3', key: 'flaky', why: 'needs_review' }, // covered by its row
+      { node_id: 'n4', key: 'capped', why: 'over_cap' }, // covered by its row
+      { node_id: 'n5', key: 'odd', why: 'something_else' }, // covered by nothing
+    ],
+  });
+  const review = [
+    { id: 'r:1', node_key: 'flaky', kind: 'rejections_exhausted', actions: ['retry'] },
+    { id: 'o:1', node_key: 'capped', kind: 'node_over_cap' },
+  ];
+  const { items, held } = await attentionItems(nodes, { review, frontier });
+  assert.deepEqual(
+    items.map((i) => [i.kind, i.ref]),
+    [
+      ['review', 'flaky'],
+      ['review', 'capped'],
+      ['gate', 'ship'],
+      ['gate', 'budget'],
+      ['held', 'odd'],
+    ],
+  );
+  assert.equal(held.length, 4);
+  assert.equal(items[3].held, true);
+  assert.equal(answerCommand(items[4], 'G'), 'graphwatch inbox G');
+  assert.equal(items[4].why, 'held for a person (something_else)');
+  // `later` is a gate behind an undone step: the frontier does not hold it, so it is not asked of anyone
+  assert.ok(!items.some((i) => i.ref === 'later'));
+});
+
+test('a frontier that could not be read offers a gate with no prerequisite list; an empty one offers none', async () => {
+  const gate = { id: 'g1', key: 'sign-off', type: 'gate', status: 'active' };
+  assert.deepEqual(
+    (await attentionItems([gate], { frontier: null })).items.map((i) => i.ref),
+    ['sign-off'],
+  );
+  assert.deepEqual((await attentionItems([gate], { frontier: [] })).items, []);
+  // the frontier names a row by id or by key
+  assert.deepEqual(
+    (await attentionItems([gate], { frontier: [{ key: 'sign-off' }] })).items.map((i) => i.ref),
+    ['sign-off'],
+  );
+  // a gate that is `ready` is offered as one that is `active`
+  assert.equal((await attentionItems([{ ...gate, status: 'ready' }], { frontier: [{ id: 'g1' }] })).items.length, 1);
+  // a release step is dispatched work, not a gate: nobody decides it
+  assert.deepEqual((await attentionItems([{ ...gate, type: 'release' }], { frontier: [{ id: 'g1' }] })).items, []);
+});
+
+test('reviewActions still prefers the row, then the kind', () => {
+  assert.deepEqual(reviewActions({ kind: 'node_over_cap', actions: ['split'] }), ['split']);
+  assert.deepEqual(reviewActions({ kind: 'node_over_cap' }), ['continue', 'split']);
+  assert.equal(reviewActions({ kind: 'nope' }), null);
+});

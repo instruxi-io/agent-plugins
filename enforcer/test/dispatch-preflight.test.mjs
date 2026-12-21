@@ -6,10 +6,20 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { preflight } from '../src/preflight.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = mkdtempSync(join(tmpdir(), 'preflight-'));
+// Hermetic whoever runs it, and however: the credential check reads the saved sign-in from THIS process's HOME and
+// ENFORCER_HOME (src/credentials.mjs), not from the env handed to preflight, so on a machine signed in to the hosted
+// service run as `node test/dispatch-preflight.test.mjs` the key-missing message gained "(the saved sign-in is for
+// https://api.instruxi.dev and is only sent there)" and one case failed. `npm test` hid it (test/tmp-cleanup.mjs gives each
+// suite an empty HOME); CI has no sign-in. Empty home and no inherited server, key or harness settings, before anything
+// loads: credentials.mjs fixes the legacy sign-in's path when it is imported.
+const home = join(tmp, 'home');
+mkdirSync(home, { recursive: true });
+for (const k of Object.keys(process.env)) if (/^(ENFORCER_|GRAPH_|GOVERNOR_|JEV_HOOKS_|CLAUDE_PLUGIN_|TYPESAFE_|CODEX_HOME$)/.test(k)) delete process.env[k];
+Object.assign(process.env, { HOME: home, USERPROFILE: home, ENFORCER_HOME: join(tmp, 'eh'), ENFORCER_CONFIG_HOME: join(home, '.config', 'enforcer') });
+const { preflight } = await import('../src/preflight.mjs');
 let pass = 0,
   fail = 0;
 const t = async (label, fn) => {

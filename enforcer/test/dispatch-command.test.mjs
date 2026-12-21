@@ -138,11 +138,15 @@ await t("status answers each review item with its own actions: the row's, else i
   try {
     const r = await run(['status', 'g1']);
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /^review items \(2\):/m, 'a needs_review node is a review item');
-    assert.match(r.out, /^  answer held: ! graphwatch resolve g1 held:h1:1 retry\|approve --note "<why>"$/m);
-    assert.match(r.out, /^  answer r: ! graphwatch resolve g1 verdict:r1 retry\|approve --note "<why>"$/m);
-    assert.match(r.out, /^  answer r: ! graphwatch resolve g1 x:1 approve\|reject\|override --note "<why>"$/m);
+    // one line per queue row, and the number is the length of that list (the verifying node `r` is a row, not a second item)
+    assert.match(r.out, /^review items \(3\):/m, 'every open row is an item');
+    assert.match(r.out, /^  held: rejections_exhausted\n    answer: ! graphwatch resolve g1 held:h1:1 retry\|approve --note "<why>"$/m);
+    assert.match(r.out, /^  r: rejections_exhausted\n    answer: ! graphwatch resolve g1 verdict:r1 retry\|approve --note "<why>"$/m);
+    assert.match(r.out, /^  r: something_new\n    answer: ! graphwatch resolve g1 x:1 approve\|reject\|override --note "<why>"$/m);
     assert.doesNotMatch(r.out, /<item>/);
+    assert.doesNotMatch(r.out, /could not be read/);
+    assert.match(r.out, /^needs you: 4$/m, 'three rows and the gate');
+    assert.match(r.out, /^nodes: .* 4 needs you$/m);
   } finally {
     nodes.pop();
     reviewItems = null;

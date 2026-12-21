@@ -117,7 +117,17 @@ export async function heldGates(nodes, { held = null, runsOf = null } = {}) {
   return out;
 }
 
-/** The attention item for a held gate: a gate item (decided again with the same command), its own id so it rings once held. */
+/**
+ * One thing that needs a person. `kind` review: an open review row (`item` its id, null for one worked out from a status;
+ * `reviewKind` the row's kind). gate: a gate to decide (`options` its decisions; `held` true when its decision held it, with
+ * `decision` when known). held: a step the server holds for a person that no row above covers.
+ * @typedef {{ kind: string, id: string, ref: string, why: string, item?: string | null, reviewKind?: string | null, actions?: string[] | null, options?: string[] | null, held?: boolean, local?: boolean, decision?: string | null, cap?: string }} AttentionItem
+ */
+
+/**
+ * The attention item for a held gate: a gate item (decided again with the same command), its own id so it rings once held.
+ * @returns {AttentionItem}
+ */
 export function heldGateItem({ node: n, decision }) {
   const epoch = n.epoch ?? n.data?.epoch;
   return {
@@ -127,32 +137,42 @@ export function heldGateItem({ node: n, decision }) {
     why: one(`held by its decision${decision ? ` "${decision}"` : ''}; decide again to let the work behind it go on`),
     options: Array.isArray(n.data?.options) && n.data.options.length ? n.data.options.map(String) : null,
     held: true,
+    decision: decision || null,
   };
 }
 
 /**
- * Everything that needs a person right now: open review items, plus gate nodes that are active with every
- * prerequisite done. `readyIds` (the frontier's ids) also marks a gate decidable when the node carries no
- * prerequisite list. Held gates (heldGates) are added by the caller, which can read runs.
+ * Everything that needs a person right now: open review items, plus gate nodes that are active (or ready) with every
+ * prerequisite done. `readyIds` (the frontier's ids and keys) also marks a gate decidable when the node carries no
+ * prerequisite list; null means the frontier could not be read, and such a gate is offered. Held gates (heldGates)
+ * are added by the caller, which can read runs: attentionItems puts the whole list together.
+ * @returns {AttentionItem[]}
  */
 export function needsYou(nodes, reviewItems = [], readyIds = new Set()) {
   const byId = new Map(nodes.map((n) => [n.id, n]));
+  /** @type {AttentionItem[]} */
   const out = [];
   for (const r of reviewItems || []) {
     const ref = r.node_key || r.key || byId.get(r.node_id)?.key || r.node_id || r.id;
     out.push({
       kind: 'review',
+      reviewKind: r.kind ?? null,
       id: `review:${r.id ?? ref}`,
       ref: String(ref),
-      item: String(r.id ?? ref),
+      // a row worked out from a step's status has no item id: the queue was not readable (reviewRowsFromNodes)
+      item: r.local ? null : String(r.id ?? ref),
       why: one(r.reason || r.title || r.kind || r.state || 'a verdict needs a person'),
       actions: reviewActions(r),
+      ...(r.kind === 'node_over_cap' ? { cap: capFlag(r) } : {}),
+      ...(r.local ? { local: true } : {}),
     });
   }
+  // `readyIds` null = the frontier could not be read: a gate with no prerequisite list is offered, as before
+  const onFrontier = (n) => (readyIds === null ? true : [n.id, n.key].some((x) => x != null && readyIds.has(x)));
   for (const n of nodes) {
-    if (n.type !== 'gate' || n.status !== 'active') continue;
+    if (n.type !== 'gate' || !['active', 'ready'].includes(n.status)) continue;
     const deps = n.depends_on || n.prerequisites || n.requires;
-    const decidable = Array.isArray(deps) ? deps.every((d) => (byId.get(d?.id ?? d?.key ?? d) || {}).status === 'done') : readyIds.has(n.id);
+    const decidable = Array.isArray(deps) ? deps.every((d) => (byId.get(d?.id ?? d?.key ?? d) || {}).status === 'done') : onFrontier(n);
     if (decidable)
       out.push({
         kind: 'gate',
@@ -165,6 +185,61 @@ export function needsYou(nodes, reviewItems = [], readyIds = new Set()) {
   return out;
 }
 
+/**
+ * The flag that raises the cap an over-cap step went over: `continue` is refused by both servers without one. The row
+ * says which cap fired in its reason ("max_turns 1 exceeded: 2 turns"); with no word of it the turn cap, the one
+ * a step is given first. The flag arrives in graphwatch's `resolve` with Graph Watch plan WP0.5.
+ */
+export function capFlag(row) {
+  const text = `${row?.over_cap?.reason ?? ''} ${row?.reason ?? ''}`;
+  if (/max_usd/.test(text)) return '--max-usd <usd>';
+  if (/max_turns/.test(text)) return '--max-turns <n>';
+  const caps = row?.over_cap?.caps;
+  return caps?.max_usd != null && caps?.max_turns == null ? '--max-usd <usd>' : '--max-turns <n>';
+}
+
+/**
+ * Review rows worked out from the steps' own statuses, for a server whose review queue cannot be read: a step that
+ * is verifying, in needs_review, or whose verdict was rejected or escalated waits on a person. They carry no item id
+ * (`local`), so the answer is found in the inbox. Only used when the queue is unreadable, and said so on screen.
+ */
+export function reviewRowsFromNodes(nodes) {
+  return (nodes || [])
+    .filter(
+      (n) =>
+        !['done', 'cancelled'].includes(n?.status) &&
+        (n.status === 'verifying' || n.status === 'needs_review' || ['rejected', 'escalated'].includes(n.verdict?.state || n.verification?.state)),
+    )
+    .map((n) => ({ node_key: n.key ?? n.id, reason: 'a person must resolve the verdict', local: true }));
+}
+
+/**
+ * The one list of what needs a person (plan section 5.2), the same for `--attend` and `enforcer dispatch status`:
+ *   1. every open review row, answered with the actions the row lists (else its kind's);
+ *   2. every gate on the frontier, answered with `decide` and the gate's options;
+ *   3. every `held` entry whose reason is gate_held, answered by deciding again;
+ *   4. any other `held` entry that no row above covers: held, with no action here.
+ * `review` is the open review rows ([] when none); `frontier` the frontier's rows with the server's `.held` list, or
+ * null when it could not be read; `runsOf(node)` reads a node's runs for a server that sends no `held` list.
+ * Returns {items, held}, `held` being the server's list or null.
+ * @param {any[]} nodes
+ * @param {{ review?: any[], frontier?: (any[] & { held?: any[] }) | null, runsOf?: ((n: any) => Promise<any[]>) | null }} [opts]
+ * @returns {Promise<{ items: AttentionItem[], held: any[] | null }>}
+ */
+export async function attentionItems(nodes, { review = [], frontier = null, runsOf = null } = {}) {
+  const ready = frontier ? new Set(frontier.flatMap((n) => [n?.id, n?.node_id, n?.key].filter((x) => x != null))) : null;
+  const held = Array.isArray(frontier?.held) ? frontier.held : null;
+  const items = [...needsYou(nodes, review, ready), ...(await heldGates(nodes, { held, runsOf })).map(heldGateItem)];
+  const refs = new Set(items.map((i) => i.ref));
+  for (const h of held || []) {
+    const ref = String(h?.key ?? h?.node_id ?? '');
+    if (!ref || h?.why === HELD_BY_DECISION || refs.has(ref)) continue;
+    refs.add(ref);
+    items.push({ kind: 'held', id: `held:${ref}:${h.why ?? ''}`, ref, why: `held for a person (${h.why || 'unknown'})` });
+  }
+  return { items, held };
+}
+
 /** The items in `current` whose id is not in `seen` (an array or Set of ids). */
 export function newItems(seen, current) {
   const s = new Set(seen || []);
@@ -172,17 +247,47 @@ export function newItems(seen, current) {
 }
 
 /**
- * The command a person runs to answer an item, ready to paste after `!` in Claude Code. A gate's decision must be
- * one of its `data.options` when it declares them (the server refuses anything else); otherwise it is free text and
- * approve|reject are offered (a held gate is decided again the same way). Something else a person holds is found in
- * the inbox. A review item takes the actions its row lists, else its kind's (reviewActions); only an
- * item with neither gets approve|reject|override.
+ * The decisions or actions an item is answered with: a gate's `data.options` (the server refuses anything else; free
+ * text approve|reject when it declares none, a held gate decided again the same way), a review item's row actions,
+ * else its kind's (reviewActions), and only an item with neither gets approve|reject|override. A held entry has none.
+ */
+export function itemActions(item) {
+  if (item.kind === 'gate') return item.options?.length ? item.options : ['approve', 'reject'];
+  if (item.kind === 'held') return [];
+  return item.actions?.length ? item.actions : DEFAULT_REVIEW_ACTIONS;
+}
+
+/**
+ * The command a person runs to answer an item, ready to paste after `!` in Claude Code, with itemActions as `a|b`
+ * (pick one). `continue` on an over-cap step is refused without a raised cap, so it prints with the flag that raises it:
+ * `continue --max-turns <n>|split` is either `continue --max-turns <n>` or `split`. Something else a person holds, and
+ * a review item worked out from a status (no item id), is found in the inbox.
  */
 export function answerCommand(item, graph = '<graph>', gw = 'graphwatch') {
-  if (item.kind === 'gate') return `${gw} decide ${graph} ${item.ref} ${(item.options || ['approve', 'reject']).join('|')} --note "<why>"`;
-  if (item.kind === 'held') return `${gw} inbox ${graph}`;
-  const actions = item.actions?.length ? item.actions : DEFAULT_REVIEW_ACTIONS;
+  if (item.kind === 'gate') return `${gw} decide ${graph} ${item.ref} ${itemActions(item).join('|')} --note "<why>"`;
+  if (item.kind === 'held' || item.local) return `${gw} inbox ${graph}`;
+  const actions = itemActions(item).map((a) => (a === 'continue' && item.cap ? `continue ${item.cap}` : a));
   return `${gw} resolve ${graph} ${item.item ?? item.ref} ${actions.join('|')} --note "<why>"`;
+}
+
+/**
+ * An item as `enforcer dispatch status --json` prints it. `answer` is the exact command the text status prints;
+ * null with `instead` (where to answer) for a server that takes no decisions over its API.
+ */
+export function itemJson(item, graph = '<graph>', { gw = 'graphwatch', instead = null } = {}) {
+  return {
+    kind: item.kind,
+    review_kind: item.reviewKind ?? null,
+    ref: item.ref,
+    item: item.kind === 'review' && !item.local ? (item.item ?? null) : null,
+    id: item.id,
+    why: item.why,
+    actions: itemActions(item),
+    held: Boolean(item.held),
+    local: Boolean(item.local),
+    answer: instead ? null : answerCommand(item, graph, gw),
+    instead: instead || null,
+  };
 }
 
 /**

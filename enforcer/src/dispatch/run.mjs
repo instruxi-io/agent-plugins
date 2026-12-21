@@ -57,9 +57,7 @@ import {
   ATTEND_POLL_SECONDS,
   ATTEND_NOTE_SECONDS,
   HELD_BY_DECISION,
-  heldGates,
-  heldGateItem,
-  needsYou,
+  attentionItems,
   newItems,
   attentionLine,
   loadSeen,
@@ -1944,28 +1942,18 @@ export class Dispatcher {
   /** --attend: ring once per new item (seen set persisted in the state dir); returns the open count. */
   async attention(nodes, frontier = null) {
     let review = [];
-    let ready = new Set();
-    let held = null;
+    let front = [];
     try {
       if (typeof this.api.reviewOpen === 'function') review = await this.api.reviewOpen(this.g);
-      const front = frontier || (await this.api.frontier(this.g));
-      ready = new Set(front.map((n) => n.id));
-      if (Array.isArray(front.held)) held = front.held;
+      front = frontier || (await this.api.frontier(this.g));
     } catch (e) {
       if (!(e instanceof APIError)) throw e;
       this.say(`attention: API error (${e.message}); retrying`);
     }
-    // a gate held by its decision is re-decided by a person: from the server's `held` list, else from its decided run
+    // the list `enforcer dispatch status` prints, from the same function (attentionItems). A gate held by its decision is
+    // re-decided by a person: from the server's `held` list, else from its decided run
     const runsOf = typeof this.api.runs === 'function' ? (n) => this.api.runs(this.g, n.id) : null;
-    const items = [...needsYou(nodes, review, ready), ...(await heldGates(nodes, { held, runsOf })).map(heldGateItem)];
-    // anything else the server says only a person can move (a node in review, over its cap) and no item covers yet
-    const refs = new Set(items.map((i) => i.ref));
-    for (const h of held || []) {
-      const ref = String(h?.key ?? h?.node_id ?? '');
-      if (!ref || h?.why === HELD_BY_DECISION || refs.has(ref)) continue;
-      refs.add(ref);
-      items.push({ kind: 'held', id: `held:${ref}:${h.why ?? ''}`, ref, why: `held for a person (${h.why || 'unknown'})` });
-    }
+    const { items, held } = await attentionItems(nodes, { review, frontier: front, runsOf });
     this.heldNow =
       held && held.length
         ? held.map((h) => `${h?.key ?? h?.node_id} (${h?.why ?? '?'})`)

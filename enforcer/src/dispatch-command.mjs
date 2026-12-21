@@ -10,7 +10,7 @@ import { BASE_URL_VAR, resolveConfig } from './config.mjs';
 import { TIER_MODEL } from './dispatch/model.mjs';
 import { answerInApp, configHome, dispatchDir, dispatchRoot, dispatchStates, graphwatch, isHosted, onServer, takesDecisions } from './dispatch/server.mjs';
 import { strandedReport, strandedLines, workerLogMtime } from './dispatch/stranded.mjs';
-import { answerCommand, heldGates, needsYou as needsYouItems } from './dispatch/attention.mjs';
+import { answerCommand, attentionItems, itemJson, reviewRowsFromNodes } from './dispatch/attention.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // no model: without --model each node runs on its tier's model (TIER_MODEL) or its route's, never a forced sonnet
@@ -18,7 +18,7 @@ export const DEFAULTS = { workers: 3, warm: 'off', handoff: 'on' };
 export const HELP = `usage: enforcer dispatch <graph> [--workers N] [--model M] [--repo-root dir] [--worker-rules on|off] [--context on|off] [--allow-lint-warnings]   preflight, then start the dispatcher in the background
        enforcer dispatch list [--json]                                                 the graphs on this server: name, id, lifecycle/state, steps left (running and ready first)
        enforcer dispatch                                                               on a terminal: pick a graph from that list (up/down, Enter; q or Esc cancels), then start it
-       enforcer dispatch status [<graph>]                                              what it is doing and what it needs from you
+       enforcer dispatch status [<graph>] [--json]                                     what it is doing and what it needs from you (--json: the same, for a program to read)
        enforcer dispatch prune [--yes] [--repo-root dir]                               list (or with --yes remove) worktrees whose PR merged and no live worker holds
        enforcer dispatch stop <graph>                                                  finish running workers, start no new ones, then exit
        enforcer dispatch watch [--for me|mine] [--agent name] [--max-graphs N]         daemon: keep a dispatcher on every graph the work lobby offers you (watch --help)
@@ -311,39 +311,39 @@ export function retryingNodes(nodes, at = Date.now()) {
 }
 
 /** The graph's open review items, or null when the queue cannot be read. */
-async function openReviewItems(base, graph, h) {
+async function openReviewItems(api, graph) {
   try {
-    const { API } = await import('./dispatch/api.mjs');
-    return await new API(base, { headers: async () => h, retries: 0 }).reviewOpen(graph);
+    return await api.reviewOpen(graph);
   } catch {
     return null;
   }
 }
 
 /**
- * The ids and keys on the graph's frontier (what can be worked or decided now), and the server's `held` list when it
- * sends one; {ids: null, held: null} when the frontier cannot be read.
+ * The graph's frontier (what can be worked or decided now) with the server's `held` list on it when it sends one;
+ * null when the frontier cannot be read.
  */
-async function frontierRead(base, graph, h) {
+async function frontierRows(api, graph) {
   try {
-    const { API } = await import('./dispatch/api.mjs');
-    const ready = await new API(base, { headers: async () => h, retries: 0 }).frontier(graph);
-    if (!Array.isArray(ready)) return { ids: null, held: null };
-    return { ids: new Set(ready.flatMap((n) => [n?.id, n?.node_id, n?.key].filter((x) => x != null))), held: Array.isArray(ready.held) ? ready.held : null };
+    const rows = await api.frontier(graph);
+    return Array.isArray(rows) ? rows : null;
   } catch {
-    return { ids: null, held: null };
+    return null;
   }
 }
 
-/** Plain-language status. Returns the text. */
-export async function statusText(graph, env = process.env) {
+/**
+ * Everything `enforcer dispatch status` says, read once. What needs a person is ONE list (attentionItems, the function
+ * `--attend` builds its list with, plan section 5.2); every count in the text and in --json is taken from it.
+ */
+export async function collectStatus(graph, env = process.env) {
   const dir = stateDir(graph, env);
   const { baseUrl: server, graphUrl: base } = resolveConfig({ env });
   const h = await headers(env);
   const nodes = await allNodes(base, graph, h);
   const log = existsSync(join(dir, 'dispatcher.log')) ? readFileSync(join(dir, 'dispatcher.log'), 'utf8').split('\n').filter(Boolean) : [];
   const pids = readJson(join(dir, 'pids.json'));
-  const running = pids?.dispatcher && alive(pids.dispatcher);
+  const running = Boolean(pids?.dispatcher && alive(pids.dispatcher));
   const blockedKeys = new Set();
   const ci = [];
   for (const l of log) {
@@ -353,98 +353,165 @@ export async function statusText(graph, env = process.env) {
   }
   const done = nodes.filter((n) => n.status === 'done');
   const open = nodes.filter((n) => !['done', 'cancelled'].includes(n.status));
-  const strandedRep = strandedReport(open, { dispatcherRunning: Boolean(running), logMtime: (k) => workerLogMtime(join(dir, 'logs'), k) });
+  const strandedRep = strandedReport(open, { dispatcherRunning: running, logMtime: (k) => workerLogMtime(join(dir, 'logs'), k) });
   const strandedKeys = new Set(strandedRep.stranded.map((s) => s.key));
   // a lapsed node is listed as stranded below, never as a worker: its timer counts from the claim, not from a heartbeat
   const workers = open.filter((n) => n.status === 'running' && !strandedKeys.has(n.key));
   const landing = open.filter((n) => blockedKeys.has(n.key));
-  // Only a gate the server says can be decided now is offered: one on the frontier. A gate behind an undone node is
-  // waiting, not open (a person decided Egg Bake's check-doneness before its bake had run). Without a readable frontier
-  // the node's own prerequisite list decides, and a gate with neither is offered as before.
-  const { ids: frontier, held: serverHeld } = await frontierRead(base, graph, h);
-  const byRef = new Map(nodes.flatMap((n) => [n.id, n.key].filter((x) => x != null).map((x) => [x, n])));
-  const decidable = (n) => {
-    if (frontier) return frontier.has(n.id) || frontier.has(n.key);
-    const deps = n.depends_on || n.prerequisites || n.requires;
-    return Array.isArray(deps) ? deps.every((d) => byRef.get(d?.id ?? d?.key ?? d)?.status === 'done') : true;
-  };
-  // A gate held by its decision is decided again by a person: the server's `held` list names it (Graph Watch Lite, the
-  // hosted service from G2), else its decided run shows a decision outside data.proceed.
-  const { API: RunsAPI } = await import('./dispatch/api.mjs');
-  const runsApi = new RunsAPI(base, { headers: async () => h, retries: 0 });
-  const heldList = await heldGates(open, { held: serverHeld, runsOf: (n) => runsApi.runs(graph, n.id ?? n.key) });
-  const held = heldList.map((x) => x.node);
-  const allGates = open.filter((n) => ['gate', 'release'].includes(n.type) && !held.includes(n));
-  const gates = allGates.filter(decidable);
-  const waiting = allGates.filter((n) => !gates.includes(n));
-  // needs_review: a node held for a person (rejections_exhausted, landing_blocked), whose item the queue lists
-  const review = open.filter(
-    (n) => n.status === 'verifying' || n.status === 'needs_review' || ['rejected', 'escalated'].includes(n.verdict?.state || n.verification?.state),
-  );
+  // The list. A gate is offered only when the server's frontier holds it (decidable now): a gate behind an undone node is
+  // waiting, not open (a person decided Egg Bake's check-doneness before its bake had run). A gate held by its decision is
+  // the server's `held` entry (Graph Watch Lite, the hosted service from G2), else its decided run shows a decision outside
+  // data.proceed. A review queue that cannot be read is worked out from the steps' statuses, and said so.
+  const { API } = await import('./dispatch/api.mjs');
+  const api = new API(base, { headers: async () => h, retries: 0 });
+  const queue = await openReviewItems(api, graph);
+  const frontier = await frontierRows(api, graph);
+  const { items: needsYou } = await attentionItems(nodes, {
+    review: queue ?? reviewRowsFromNodes(open),
+    frontier,
+    runsOf: (n) => api.runs(graph, n.id ?? n.key),
+  });
+  const reviewLocal = queue === null;
+  // a gate nothing above covers is waiting on earlier nodes
+  const covered = new Set(needsYou.map((i) => i.ref));
+  const waiting = open.filter((n) => n.type === 'gate' && !covered.has(String(n.key)));
   // a failed node the server will retry (its not_before is still ahead) is waiting on the clock, not on a person
   const retrying = retryingNodes(open);
+  // ...and one that failed with nothing to retry it is not an item a person can answer (no row, no held entry): said, not counted
   const retryKeys = new Set(retrying.map((r) => r.key));
-  const needsYou = open.filter((n) => gates.includes(n) || held.includes(n) || review.includes(n) || (n.status === 'failed' && !retryKeys.has(n.key)));
-  const mins = (n) => {
-    const t = Date.parse(n.updated_at || n.started_at || '');
-    return Number.isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 60000)) : '?';
-  };
-  const model = (n) => workerRouteText(pids?.meta?.[n.key], n);
-  const L = [];
-  L.push(`dispatcher: ${running ? `running (pid ${pids.dispatcher})` : 'not running'}${ci.length && running ? '; blocked on CI' : ''}`);
-  const sl = strandedLines(strandedRep, graph, { dispatcherRunning: Boolean(running) });
-  for (const l of sl.lines) L.push(l);
-  L.push(`workers (${workers.length}):`);
-  for (const n of workers) L.push(`  ${n.key}  ${mins(n)} min  ${model(n)}`);
-  if (!workers.length) L.push('  none running');
-  if (running) for (const l of endpointLines(pids?.endpoints)) L.push(l);
-  for (const r of retrying) L.push(`retrying ${r.key} at ${r.at}`);
-  L.push(`nodes: ${done.length} done, ${open.length} open, ${landing.length} landing blocked, ${needsYou.length} needs you`);
-  L.push(`needs you: ${needsYou.length}`);
-  for (const n of landing) L.push(`  landing blocked: ${n.key}`);
+  const failed = open.filter((n) => n.status === 'failed' && !retryKeys.has(n.key));
   // how a person answers on this server: graphwatch pointed at it, or the app when it takes no decisions over its API
   const gw = graphwatch(server);
   let instead = null;
-  if ((review.length || gates.length || held.length) && !isHosted(server)) {
-    const { API } = await import('./dispatch/api.mjs');
-    const api = new API(base, { headers: async () => h, retries: 0 });
-    if (!(await takesDecisions((m, p) => api.call(m, p), graph))) instead = answerInApp(server);
-  }
+  if (needsYou.length && !isHosted(server) && !(await takesDecisions((m, p) => api.call(m, p), graph))) instead = answerInApp(server);
+  return {
+    graph,
+    dir,
+    server,
+    nodes,
+    open,
+    done,
+    log,
+    pids,
+    running,
+    ci,
+    strandedRep,
+    workers,
+    landing,
+    needsYou,
+    reviewLocal,
+    waiting,
+    retrying,
+    failed,
+    gw,
+    instead,
+  };
+}
+
+const minutesSince = (n) => {
+  const t = Date.parse(n.updated_at || n.started_at || '');
+  return Number.isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 60000)) : null;
+};
+
+/** Plain-language status. Returns the text. */
+export async function statusText(graph, env = process.env) {
+  const st = await collectStatus(graph, env);
+  const { needsYou, instead, gw, pids, running } = st;
+  const byKey = new Map(st.nodes.map((n) => [String(n.key), n]));
+  const model = (n) => workerRouteText(pids?.meta?.[n.key], n);
+  const answer = (i) => (instead ? `    ${instead}` : `    answer: ! ${answerCommand(i, graph, gw)}`);
+  const L = [];
+  L.push(`dispatcher: ${running ? `running (pid ${pids.dispatcher})` : 'not running'}${st.ci.length && running ? '; blocked on CI' : ''}`);
+  const sl = strandedLines(st.strandedRep, graph, { dispatcherRunning: running });
+  for (const l of sl.lines) L.push(l);
+  L.push(`workers (${st.workers.length}):`);
+  for (const n of st.workers) L.push(`  ${n.key}  ${minutesSince(n) ?? '?'} min  ${model(n)}`);
+  if (!st.workers.length) L.push('  none running');
+  if (running) for (const l of endpointLines(pids?.endpoints)) L.push(l);
+  for (const r of st.retrying) L.push(`retrying ${r.key} at ${r.at}`);
+  L.push(`nodes: ${st.done.length} done, ${st.open.length} open, ${st.landing.length} landing blocked, ${needsYou.length} needs you`);
+  L.push(`needs you: ${needsYou.length}`);
+  for (const n of st.landing) L.push(`  landing blocked: ${n.key}`);
+  // each section lists the items of the one list that belong to it, so a count here is the length of what is under it
+  const review = needsYou.filter((i) => i.kind === 'review');
+  const gates = needsYou.filter((i) => i.kind === 'gate' && !i.held);
+  const held = needsYou.filter((i) => i.kind === 'gate' && i.held);
+  const other = needsYou.filter((i) => i.kind === 'held');
   L.push(`review items (${review.length}):`);
-  for (const n of review) {
-    L.push(`  ${n.key}: a person must resolve the verdict`);
-    for (const l of failedLines(n)) L.push(l);
+  for (const i of review) {
+    L.push(`  ${i.ref}: ${i.why}`);
+    const n = byKey.get(i.ref);
+    if (n) for (const l of failedLines(n)) L.push(l);
+    if (!i.local) L.push(answer(i));
   }
   if (!review.length) L.push('  none');
-  // Every item a person must answer carries the command that answers it, ready to paste after `!`.
-  else if (instead) L.push(`  ${instead}`);
-  else {
-    // each open item with the actions it takes (its row's, else its kind's); the generic line when the queue cannot be read
-    const items = await openReviewItems(base, graph, h);
-    const answers = items ? needsYouItems(nodes, items).filter((i) => i.kind === 'review') : [];
-    if (answers.length) for (const i of answers) L.push(`  answer ${i.ref}: ! ${answerCommand(i, graph, gw)}`);
-    else L.push(`  answer: ! ${gw} inbox ${graph}  (item ids), then ! ${gw} resolve ${graph} <item> approve|reject|override --note "<why>"`);
+  else if (st.reviewLocal) {
+    // the queue could not be read: these are worked out from step statuses, and have no item id to answer with
+    L.push("  (the review queue could not be read; these are worked out from the steps' statuses)");
+    L.push(
+      instead ? `  ${instead}` : `  answer: ! ${gw} inbox ${graph}  (item ids), then ! ${gw} resolve ${graph} <item> approve|reject|override --note "<why>"`,
+    );
   }
   L.push(`gates open (${gates.length}):`);
-  for (const n of gates) {
-    L.push(`  ${n.key}: ${n.title || ''}`);
-    const options = Array.isArray(n.data?.options) && n.data.options.length ? n.data.options.join('|') : 'approve|reject';
-    if (instead) L.push(`    ${instead}`);
-    else L.push(`    answer: ! ${gw} decide ${graph} ${n.key} ${options} --note "<why>"`);
+  for (const i of gates) {
+    L.push(`  ${i.ref}: ${byKey.get(i.ref)?.title || ''}`);
+    L.push(answer(i));
   }
   if (!gates.length) L.push('  none');
-  if (heldList.length) {
-    L.push(`gates held by a decision (${heldList.length}): the work behind each waits until it is decided again`);
-    for (const { node: n, decision } of heldList) {
-      L.push(`  ${n.key}: ${n.title || ''}${decision ? ` (decided "${decision}")` : ''}`);
-      const options = Array.isArray(n.data?.options) && n.data.options.length ? n.data.options.join('|') : 'approve|reject';
-      if (instead) L.push(`    ${instead}`);
-      else L.push(`    answer: ! ${gw} decide ${graph} ${n.key} ${options} --note "<why>"`);
+  if (held.length) {
+    L.push(`gates held by a decision (${held.length}): the work behind each waits until it is decided again`);
+    for (const i of held) {
+      L.push(`  ${i.ref}: ${byKey.get(i.ref)?.title || ''}${i.decision ? ` (decided "${i.decision}")` : ''}`);
+      L.push(answer(i));
     }
   }
-  if (waiting.length) L.push(`gates waiting on earlier nodes (${waiting.length}): ${waiting.map((n) => n.key).join(', ')}`);
-  L.push(`last line: ${last(log) || '(dispatcher has not written anything yet)'}`);
+  if (other.length) {
+    L.push(`held for a person (${other.length}): the server holds each until a person answers it, and no command here does`);
+    for (const i of other) {
+      L.push(`  ${i.ref}: ${i.why}`);
+      L.push(instead ? `    ${instead}` : `    look in the app, or with: ! ${answerCommand(i, graph, gw)}`);
+    }
+  }
+  if (st.failed.length)
+    L.push(
+      `failed, not waiting on a retry (${st.failed.length}; not in the count above, nothing here answers them): ${st.failed.map((n) => n.key).join(', ')}`,
+    );
+  if (st.waiting.length) L.push(`gates waiting on earlier nodes (${st.waiting.length}): ${st.waiting.map((n) => n.key).join(', ')}`);
+  L.push(`last line: ${last(st.log) || '(dispatcher has not written anything yet)'}`);
   return L.join('\n') + '\n';
+}
+
+/**
+ * `enforcer dispatch status <graph> --json`: the same figures as the text, from the same list. `needs_you` carries, per
+ * item, its kind (review, gate or held), the step's `ref` (key), the review `item` id, a stable `id`, `why`, the
+ * `actions` it takes and the exact `answer` command (null with `instead`, where to answer, when the server takes no
+ * decisions over its API). See docs/graph/DISPATCHER.md.
+ */
+export async function statusJson(graph, env = process.env) {
+  const st = await collectStatus(graph, env);
+  const { strandedRep: sr, pids } = st;
+  return {
+    dispatcher: { running: st.running, pid: st.running ? pids.dispatcher : null, blocked_on_ci: Boolean(st.running && st.ci.length) },
+    workers: st.workers.map((n) => ({ key: n.key, minutes: minutesSince(n), route: workerRouteText(pids?.meta?.[n.key], n) })),
+    nodes: {
+      total: st.nodes.length,
+      done: st.done.length,
+      open: st.open.length,
+      landing_blocked: st.landing.length,
+      needs_you: st.needsYou.length,
+      retrying: st.retrying,
+      failed: st.failed.map((n) => n.key),
+    },
+    needs_you: st.needsYou.map((i) => itemJson(i, graph, { gw: st.gw, instead: st.instead })),
+    gates_waiting: st.waiting.map((n) => ({ key: n.key, title: n.title || '' })),
+    stranded: {
+      stranded: sr.stranded.map((x) => ({ key: x.key, lapsed_ms: x.lapsedMs })),
+      orphaned: sr.orphaned.map((x) => ({ key: x.key, left_ms: x.leftMs })),
+      quiet: sr.quiet.map((x) => ({ key: x.key, quiet_ms: x.quietMs })),
+      gate_runs: sr.gateRuns.map((x) => ({ key: x.key })),
+    },
+    last_line: last(st.log) || null,
+  };
 }
 
 export async function stop(graph, env = process.env, waitMs = 600000) {
@@ -531,7 +598,20 @@ export async function main(argv, env = process.env) {
     // no graph named (nothing, or only flags such as --attend): a picker on a terminal, else the usage
     if (sub === undefined || graphArg(argv) === undefined) return await pickAndStart(argv, env);
     if (sub === 'status') {
-      const graph = rest[0];
+      const graph = rest.find((a) => !a.startsWith('-'));
+      const json = rest.includes('--json');
+      if (!graph && json) {
+        // no graph: which dispatchers run, for a reader that wants more than the sentence below
+        const live = dispatchStates(env).filter((d) => alive(d.dispatcher));
+        process.stdout.write(
+          `${JSON.stringify(
+            live.map((d) => ({ graph: d.graph, server: d.server, pid: d.dispatcher })),
+            null,
+            2,
+          )}\n`,
+        );
+        return 0;
+      }
       if (!graph) {
         const live = dispatchStates(env).filter((d) => alive(d.dispatcher));
         const wl = await watchLine(env);
@@ -548,7 +628,7 @@ export async function main(argv, env = process.env) {
         );
         return 0;
       }
-      process.stdout.write(await statusText(graph, env));
+      process.stdout.write(json ? `${JSON.stringify(await statusJson(graph, env), null, 2)}\n` : await statusText(graph, env));
       return 0;
     }
     if (sub === 'stop') {
