@@ -138,6 +138,18 @@ and, for each ready node, up to `--workers` at once:
   SIGINT (the terminal sends Ctrl-C to the dispatcher itself), passes SIGTERM and SIGHUP on, and exits with the
   dispatcher's status. On Windows Node delivers SIGHUP when the console closes and SIGBREAK on Ctrl-Break, both of which stop now; the
   dispatcher itself still refuses to start there.
+- **In a Herdr pane** (`enforcer herdr pane dispatch`, docs/herdr.md): the foreground dispatcher above, run in the pane
+  command's own process (a parent that passed Ctrl-C on would hand it two, and two stop now), with `--attend`. It writes
+  `herdr-pane.json` ({pane_id, pid}) to the state dir while it runs, so the plan pane leaves the sidebar row to it, and
+  removes it and pids.json when it ends. Herdr kills a closing pane's processes about half a second after the first
+  SIGHUP (measured on 0.9.5: SIGHUP at ~10 ms, SIGTERM at ~280 ms, killed at ~540 ms, `pane close` and `session stop`
+  alike), so on that SIGHUP the pane also starts `src/herdr/rescue.mjs` in a session of its own, with what the
+  dispatcher knows (`rescueState`: open runs, worker pids and start times, lease nonce) and the key on its stdin. It
+  ends the workers and gives each open run back (cancel-request, then the `cancelled`/`stopped` report), releases the
+  lease, then removes the files. The stop in the dispatcher runs at the same time; both are safe to repeat (a run that
+  has ended answers `delivered: false` and is not reported again, and a second report of an ended run changes nothing).
+- **Stop now from elsewhere**: `enforcer dispatch stop <graph> --now` sends the dispatcher SIGTERM (stop now, steps
+  given back) instead of writing the stop file.
 - **Waits on verdicts.** A node in `verifying` (tenant gate: judges voting, or
   an escalation waiting for a person) holds its dependents back. While one
   exists and unfinished work remains, the dispatcher keeps polling at

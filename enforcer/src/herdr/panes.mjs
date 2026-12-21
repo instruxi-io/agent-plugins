@@ -16,6 +16,7 @@
 //   needs-you  graphwatch attend <graph>, in a popup.
 //   log        enforcer dispatch tail <graph> --workers.
 //   pick       the plans on the hosted service and on the local Lite app; choosing one opens the plan pane.
+//   dispatch   the plan's dispatcher, in this pane, with the sidebar row and notifications (dispatch-pane.mjs).
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -282,10 +283,22 @@ export function dispatcherPaneLive(stateDir, ownPane, { alive = pidAlive } = {})
  * its process group twice and kills it. hangup() is for that moment: it clears the workspace token at once, from a process
  * in a session of its own (herdr.mjs fireHerdr), without waiting; stop() then does the rest if the process is still there.
  * Returns {tick, stop, hangup}.
+ *
+ * `read` is where the plan's counts come from, in the status file's shape ({needs_you, running, done, total, state});
+ * undefined while there is nothing to say yet. The default reads `statusFile` (the plan pane); the dispatcher pane reads
+ * them from the dispatcher it runs (dispatch-pane.mjs). While a dispatcher pane reports, the plan pane stands back: it
+ * releases its report and clears its own pane's token, and leaves the workspace's to the dispatcher pane, which sets it.
  */
 export function startReporter({
   ctx,
-  statusFile,
+  statusFile = null,
+  read = () => {
+    try {
+      return JSON.parse(readFileSync(/** @type {string} */ (statusFile), 'utf8'));
+    } catch {
+      return undefined; // not written yet
+    }
+  },
   dispatcherReports = () => false,
   call = herdr,
   fire = fireHerdr,
@@ -321,14 +334,15 @@ export function startReporter({
     const a = tokenArgs(ctx, { scope: 'workspace', text: needs, seq: seq() });
     if (a) await call(ctx, a);
   };
-  const release = async () => {
+  const release = async ({ workspace = true } = {}) => {
     if (!holding) return;
     holding = false;
     last = '';
     if (tokens && needs) {
       needs = '';
-      // the workspace first: it is the one that outlives the pane, and the one a dying process may not reach
-      for (const scope of workspaceClear ? ['pane'] : ['workspace', 'pane']) {
+      // the workspace first: it is the one that outlives the pane, and the one a dying process may not reach. Standing back
+      // for a dispatcher pane, the workspace's token is that pane's to set: it is left alone
+      for (const scope of workspaceClear || !workspace ? ['pane'] : ['workspace', 'pane']) {
         const a = tokenArgs(ctx, { scope, text: '', seq: seq() });
         if (a) await call(ctx, a);
       }
@@ -338,13 +352,9 @@ export function startReporter({
   };
   const report = async () => {
     if (stopped) return;
-    if (dispatcherReports()) return release();
-    let s = null;
-    try {
-      s = JSON.parse(readFileSync(statusFile, 'utf8'));
-    } catch {
-      return; // not written yet
-    }
+    if (dispatcherReports()) return release({ workspace: false });
+    const s = read();
+    if (s === undefined) return;
     const r = reportFor(s);
     if (!r) return release();
     const text = `${r.state}\n${r.message}`;
@@ -392,7 +402,7 @@ export function startReporter({
  * The graph and server for a pane: the order of resolve.mjs, then the picker when none says. Returns the target, or
  * {code} when the person was told why there is none (and has pressed a key).
  */
-async function targetFor(ctx, { argv, env, io, fetchImpl, pickImpl }) {
+export async function targetFor(ctx, { argv, env, io, fetchImpl, pickImpl }) {
   let choice = chooseGraph(ctx, { argv, env });
   if (!choice) {
     const { pickPlan } = await import('./pick.mjs');
@@ -517,4 +527,7 @@ export async function pickPane(
   return planPane(ctx, { argv, env, io, fetchImpl, spawnImpl, run, call });
 }
 
-export const PANE_COMMANDS = { plan: planPane, 'needs-you': needsYouPane, log: logPane, pick: pickPane };
+/** `enforcer herdr pane dispatch`: the dispatcher in this pane (dispatch-pane.mjs, loaded when it is opened). */
+const dispatchPaneCommand = async (ctx, opts) => (await import('./dispatch-pane.mjs')).dispatchPane(ctx, opts);
+
+export const PANE_COMMANDS = { plan: planPane, 'needs-you': needsYouPane, log: logPane, pick: pickPane, dispatch: dispatchPaneCommand };

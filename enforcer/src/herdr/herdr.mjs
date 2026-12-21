@@ -58,13 +58,27 @@ export function runHerdr(bin, args, { timeoutMs = HERDR_TIMEOUT_MS, spawnImpl = 
   });
 }
 
+/** Names that hold a key, a token or a password: never passed to Herdr. */
+const SECRET_NAME = /(^|_)(API_?KEY|KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)(_|$)/i;
+
+/**
+ * The environment a Herdr call gets: this process's, without anything that holds a key. The dispatcher pane runs the
+ * dispatcher in its own process, and the dispatcher keeps the server's key in that process's environment for its workers
+ * (as `enforcer dispatch` does); Herdr never needs it, and a Herdr command's environment is not a place for it.
+ */
+export function herdrEnv(env = process.env) {
+  const e = {};
+  for (const [k, v] of Object.entries(env)) if (!SECRET_NAME.test(k)) e[k] = v;
+  return e;
+}
+
 /**
  * Run `herdr <args>` with the binary in ctx.bin. Resolves {ok, out, err, code}; never rejects. Outside Herdr (no
  * HERDR_ENV=1 or no binary) nothing is run and ok is false.
  */
 export function herdr(ctx, args, { timeoutMs = HERDR_TIMEOUT_MS, spawnImpl = spawn } = {}) {
   if (!ctx?.inHerdr || !ctx.bin) return Promise.resolve({ ok: false, out: '', err: 'not running inside Herdr', code: null });
-  return runHerdr(ctx.bin, args, { timeoutMs, spawnImpl });
+  return runHerdr(ctx.bin, args, { timeoutMs, spawnImpl, env: herdrEnv() });
 }
 
 /**
@@ -77,7 +91,7 @@ export function herdr(ctx, args, { timeoutMs = HERDR_TIMEOUT_MS, spawnImpl = spa
 export function fireHerdr(ctx, args, { spawnImpl = spawn } = {}) {
   if (!ctx?.inHerdr || !ctx.bin) return false;
   try {
-    const child = spawnImpl(ctx.bin, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    const child = spawnImpl(ctx.bin, args, { detached: true, stdio: 'ignore', windowsHide: true, env: herdrEnv() });
     child.on?.('error', () => {});
     child.unref?.();
     return true;

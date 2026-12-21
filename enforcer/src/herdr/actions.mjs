@@ -1,7 +1,7 @@
 // The plugin's actions (`enforcer herdr action <name>`, plan WP1.2): one per pane, which opens it with the flags its
 // placement takes (herdr.mjs paneOpenArgs: split and zoomed --target-pane, the pane the action ran from or the context's
 // focused pane; tab --workspace; overlay and popup neither; never --cwd), and `status`, one Herdr notification with the
-// plan's counts. An action has no pane of its own and its output goes to Herdr's plugin log, so it prints one line and
+// plan's counts, and `stop` and `stop-now` for the plan's dispatcher. An action has no pane of its own and its output goes to Herdr's plugin log, so it prints one line and
 // exits. The pane it opens finds the graph itself (resolve.mjs).
 import { BASE_URL_VAR } from '../config.mjs';
 import { herdr, notifyArgs, openPane, shownFrom } from './herdr.mjs';
@@ -68,9 +68,36 @@ export async function statusAction(
   return 0;
 }
 
+/**
+ * `enforcer herdr action stop` and `stop-now`: the plan's dispatcher on this machine (the one in a dispatcher pane, or a
+ * background one) is asked to drain (the stop file: running workers finish, no new ones start) or to stop now (SIGTERM:
+ * every worker is stopped and its step given back). Does not wait: the dispatcher pane shows the stop as it happens.
+ */
+export async function stopAction(ctx, { now = false, env = process.env, out = (s) => process.stdout.write(s), fetchImpl = globalThis.fetch } = {}) {
+  const choice = chooseGraph(ctx, { env });
+  if (!choice) {
+    out('No plan for this workspace yet: use "Graph Watch: pick a plan".\n');
+    return 1;
+  }
+  const t = await resolveTarget(ctx, choice, { env, fetchImpl });
+  if (!t.server) {
+    out(`Cannot tell which server graph ${t.graph} is on: ${t.error || 'none resolved'}\n`);
+    return 1;
+  }
+  // the dispatcher's state dir is named by graph and server: an address, no key
+  const e = { ...env };
+  delete e.GRAPH_ID;
+  e[BASE_URL_VAR] = t.server;
+  const { requestStop } = await import('../dispatch-command.mjs');
+  const r = requestStop(t.graph, e, { now });
+  out(r.text);
+  return r.pid ? 0 : 1;
+}
+
 /** `enforcer herdr action <name>`. */
 export async function actionMain(name, ctx, { env = process.env, out = (s) => process.stdout.write(s), call = herdr } = {}) {
   if (name === 'status') return statusAction(ctx, { env, out, call });
+  if (name === 'stop' || name === 'stop-now') return stopAction(ctx, { now: name === 'stop-now', env, out });
   const pane = paneForAction(name);
   if (!pane) {
     out(`unknown action ${name}; the actions are: ${ACTIONS.map((a) => a.id).join(', ')}\n`);

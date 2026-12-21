@@ -23,6 +23,9 @@ export const ACTION_KEYS = {
   'open-log': 'prefix+alt+l',
   pick: 'prefix+alt+g',
   status: 'prefix+alt+s',
+  dispatch: 'prefix+alt+d',
+  stop: 'prefix+alt+x',
+  'stop-now': 'prefix+alt+k',
 };
 
 const DESCRIPTIONS = {
@@ -31,6 +34,9 @@ const DESCRIPTIONS = {
   'open-log': 'Graph Watch: log',
   pick: 'Graph Watch: pick a plan',
   status: 'Graph Watch: status',
+  dispatch: 'Graph Watch: run the dispatcher',
+  stop: 'Graph Watch: stop the dispatcher (drain)',
+  'stop-now': 'Graph Watch: stop the dispatcher now',
 };
 
 /** The id Herdr's keys take for an action of this plugin. */

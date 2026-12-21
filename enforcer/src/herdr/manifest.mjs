@@ -9,7 +9,7 @@
 //     are popups, the log a split;
 //   - min_herdr_version is required and enforced at link time; 0.9.5 is what the spike ran (lower is untested);
 //   - linux and macos only: the viewer's live view needs stty.
-// One action per pane (keys bind to actions, not to panes), plus `status`.
+// One action per pane (keys bind to actions, not to panes), plus `status`, `stop` and `stop-now`.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,12 +40,19 @@ export const PANES = [
   },
   { id: 'log', title: 'Dispatcher and workers', placement: 'split', action: 'open-log', actionTitle: 'Graph Watch: dispatcher and worker log' },
   { id: 'pick', title: 'Pick a plan', placement: 'popup', width: '80%', height: '70%', action: 'pick', actionTitle: 'Graph Watch: pick a plan' },
+  // the dispatcher runs in this pane, in the foreground (plan decision 9); a split of the pane the action ran from
+  { id: 'dispatch', title: 'Dispatcher', placement: 'split', action: 'dispatch', actionTitle: 'Graph Watch: run the dispatcher here' },
 ];
 
-/** The actions: one per pane, plus `status` (one notification with the plan's counts). */
+/**
+ * The actions: one per pane, plus `status` (one notification with the plan's counts), and `stop` and `stop-now` for the
+ * plan's dispatcher on this machine (drain, as `enforcer dispatch stop`; or stop now and give the steps back).
+ */
 export const ACTIONS = [
   ...PANES.map((p) => ({ id: p.action, title: p.actionTitle, command: cli('action', p.action) })),
   { id: 'status', title: 'Graph Watch: status of the plan', command: cli('action', 'status') },
+  { id: 'stop', title: 'Graph Watch: stop the dispatcher (running workers finish)', command: cli('action', 'stop') },
+  { id: 'stop-now', title: 'Graph Watch: stop the dispatcher now (steps given back)', command: cli('action', 'stop-now') },
 ];
 
 /** The pane whose action this is, or null. */

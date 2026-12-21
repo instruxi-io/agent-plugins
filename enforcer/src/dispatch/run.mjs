@@ -277,7 +277,12 @@ const IGNORE = () => {};
 
 export class Dispatcher {
   // credApi is v3: worker credentials are minted and revoked there, the graph service has no /agents routes.
-  constructor(api, args, out = (s) => process.stdout.write(s), credApi = api) {
+  // hooks: what a host running the dispatcher in its own process (the Herdr dispatcher pane, src/herdr/dispatch-pane.mjs)
+  // is told and may replace: started(dispatcher) once the signal handlers are in place, pass(dispatcher) after each pass
+  // has read the plan, and notify(title, body) in place of the desktop notification (attention.mjs notify). A hook that
+  // throws is ignored: it must never stop the dispatcher.
+  constructor(api, args, out = (s) => process.stdout.write(s), credApi = api, hooks = {}) {
+    this.hooks = hooks || {};
     this.api = api;
     this.credApi = credApi;
     this.args = args;
@@ -322,6 +327,8 @@ export class Dispatcher {
     this.lastNodes = [];
     this.coldNext = new Set(); // node keys whose warm resume did not start: their next launch is cold
     this.attendNoted = 0;
+    this.attentionOpen = 0; // --attend: how many items need a person, from the last pass that read them
+    this.notices = Promise.resolve(); // the host's notifications (hooks.notify), one after another, never awaited by a pass
     this.terminating = null; // the signal name once a stop-now signal arrived: an explicit state flag, not an exception
     this.draining = false; // --foreground: a first Ctrl-C drains as the stop file does
     this.interruptAt = 0;
@@ -1888,12 +1895,7 @@ export class Dispatcher {
             if (!alive(w.proc)) await (w.kind === 'merge' ? this.finishStopped(w) : this.finishStoppedAgent(w, summarize(w.logPath, workerHarness(w))));
             continue;
           }
-          if (w.kind === 'merge') runId = w.runId;
-          else {
-            const s = summarize(w.logPath, workerHarness(w));
-            const rs = readRunState(w.runState);
-            runId = s.reported || rs?.reported ? null : w.runId || rs?.run_id || s.run_id || null;
-          }
+          runId = this.openRunOf(w);
           if (runId) await this.giveBack(w, runId, why);
         } catch (e) {
           this.say(`shutdown of ${key}: ${e.name}: ${e.message}`);
@@ -1948,6 +1950,7 @@ export class Dispatcher {
           delete handlers[sg]; // a signal this platform cannot listen for
         }
       }
+      this.hook('started');
     }
     try {
       const rrc = await this.setupRoutes();
@@ -2040,11 +2043,13 @@ export class Dispatcher {
   async attention(nodes, frontier = null) {
     let review = [];
     let front = [];
+    let read = true; // false when the plan's items could not be read this pass: the count stays what the last pass found
     try {
       if (typeof this.api.reviewOpen === 'function') review = await this.api.reviewOpen(this.g);
       front = frontier || (await this.api.frontier(this.g));
     } catch (e) {
       if (!(e instanceof APIError)) throw e;
+      read = false;
       this.say(`attention: API error (${e.message}); retrying`);
     }
     // the list `enforcer dispatch status` prints, from the same function (attentionItems). A gate held by its decision is
@@ -2066,6 +2071,7 @@ export class Dispatcher {
         changed = true;
       }
     for (const i of fresh) seen.add(i.id);
+    if (read) this.attentionOpen = items.length;
     if (fresh.length || changed) {
       try {
         saveSeen(this.state, seen); // save first: a failed save must not re-ring on every pass
@@ -2077,9 +2083,87 @@ export class Dispatcher {
     const how = fresh.length ? await this.answering() : {};
     for (const i of fresh) {
       this.say(attentionLine(i, this.g, how));
-      notify(`Enforcer: ${i.kind} needs you`, `${i.ref}: ${i.why}`);
+      this.notify(`Enforcer: ${i.kind} needs you`, `${i.ref}: ${i.why}`);
     }
     return items.length;
+  }
+
+  /**
+   * One notification: the host's (hooks.notify), else the desktop's. Never throws. The host's goes out in the background,
+   * one at a time and in order: its call to Herdr may take its whole timeout, and a pass must not wait for that (nothing
+   * would be reaped, launched or renewed meanwhile). The log line is written before it, so nothing is lost if it fails.
+   */
+  notify(title, body) {
+    if (typeof this.hooks.notify !== 'function') {
+      try {
+        notify(title, body);
+      } catch {
+        /* a notification is best effort: the log line is already written */
+      }
+      return;
+    }
+    this.notices = this.notices.then(async () => {
+      try {
+        await this.hooks.notify(title, body);
+      } catch {
+        /* best effort */
+      }
+    });
+  }
+
+  /** Tell the host (hooks) something; a hook that throws changes nothing. */
+  hook(name) {
+    try {
+      this.hooks[name]?.(this);
+    } catch {
+      /* best effort */
+    }
+  }
+
+  /**
+   * The run a worker still holds open, by the rule shutdown() uses: none when the worker (or its run state) says it
+   * reported; else the run it was launched with, or the one its run state or its stream names.
+   */
+  openRunOf(w) {
+    if (w.kind === 'merge') return w.runId || null;
+    const s = summarize(w.logPath, workerHarness(w));
+    const rs = readRunState(w.runState);
+    return s.reported || rs?.reported ? null : w.runId || rs?.run_id || s.run_id || null;
+  }
+
+  /**
+   * What a process of its own needs to stop this dispatcher's workers and give their steps back when this one is about to
+   * be killed (a closed Herdr pane: src/herdr/rescue.mjs): the graph, the state dir, this process, its lease, and per
+   * worker its process (pid, start time, launch nonce) and the run it holds open. A worker already stopped on a heartbeat
+   * answer is marked: its report is that answer's, not a give-back. No key.
+   */
+  rescueState() {
+    const workers = [];
+    for (const [key, w] of this.workers) {
+      let runId = null;
+      try {
+        runId = this.openRunOf(w);
+      } catch {
+        runId = w.runId || null;
+      }
+      workers.push({
+        key,
+        kind: w.kind || 'agent',
+        nodeId: w.node?.id ?? null,
+        runId,
+        pid: w.proc?.pid ?? null,
+        start: w.proc?.start ?? null,
+        nonce: w.proc?.nonce ?? null,
+        heartbeatStop: !!w.hbStop,
+      });
+    }
+    return {
+      graph: this.g,
+      stateDir: this.state,
+      dispatcher: process.pid,
+      lease: this.args.noLease || this.args.dryRun ? null : { host: this.lease.host, pid: this.lease.pid, nonce: this.lease.nonce },
+      workers,
+    };
   }
 
   /** How a person answers an item on the server in use: graphwatch pointed at it, or the app when the server takes no decisions over its API. */
@@ -2192,6 +2276,7 @@ export class Dispatcher {
       } catch (e) {
         this.say(`attention failed (${e.name}: ${e.message}); continuing`);
       }
+      this.hook('pass'); // the plan as this pass read it, and what needs a person in it
       const waiting = a.exitWhenIdle ? [] : this.verifyingGate(nodes);
       const waits = !a.exitWhenIdle && !this.workers.size && !launched.length && !busy ? this.retryWaits(nodes) : [];
       if (waiting.length && !this.workers.size && !launched.length && !busy) {
@@ -2395,7 +2480,7 @@ export function parseDispatchArgs(argv, env = process.env) {
 }
 
 /** `enforcer dispatch run <flags>`: the foreground dispatcher. Returns the exit code. */
-export async function main(argv, env = process.env) {
+export async function main(argv, env = process.env, { hooks = {} } = {}) {
   let args;
   try {
     args = parseDispatchArgs(argv, env);
@@ -2434,7 +2519,7 @@ export async function main(argv, env = process.env) {
   // not a crash; the files carry on (foreground.mjs)
   const out = args.foreground && !args.dryRun ? foregroundOut(args.stateDir, { guard: guardOutput() }) : undefined;
   try {
-    return await new Dispatcher(api, args, out, credApi).run();
+    return await new Dispatcher(api, args, out, credApi, hooks).run();
   } catch (e) {
     process.stderr.write(`graph-dispatch: ${e.message}\n`);
     return e instanceof APIError ? 1 : 2;
