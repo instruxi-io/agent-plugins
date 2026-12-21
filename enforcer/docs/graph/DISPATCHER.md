@@ -119,7 +119,10 @@ and, for each ready node, up to `--workers` at once:
   app and back"); it is handed on exactly as an exported `ENFORCER_API_KEY` is, and scrubbed from the logs. A project's
   graph.json naming any other loopback server has it used as named, with the key its `api_key_env` names. `--lite`
   is taken by every `dispatch` subcommand. The answer commands `status` prints for the app carry its key by path
-  (`ENFORCER_API_KEY="$(cat <token file>)"`), never by value. Its workers get that server's address and a credential that belongs to it: the agent key or
+  (`ENFORCER_API_KEY="$(cat <token file>)"`), never by value. The `enforcer dispatch ...` commands it prints for a
+  person to paste (`restart it`, `See what it is doing`, `check`, `one runs on ...`, `start one with`) end in `--lite`
+  whenever the server is the app, so they work from a shell with nothing exported; with `GWLITE_HOME` set they start with
+  `GWLITE_HOME=<dir>`, or the pasted line would find the app of the default data directory. Its workers get that server's address and a credential that belongs to it: the agent key or
   minted credential, else the saved sign-in when it is for this server, else the key in the environment. On any server
   but the hosted one, and whenever the worker has a key, claude workers get their own MCP config (`--strict-mcp-config`)
   because the plugin's `.mcp.json` names the hosted address. Claude, Codex and Gemini workers export telemetry to the
@@ -203,9 +206,14 @@ and, for each ready node, up to `--workers` at once:
 (`attentionItems`, `src/dispatch/attention.mjs`), and every number `status` prints is the length of that list, so
 the two cannot disagree. It is, in this order:
 
-1. every open review row, answered with the actions the row lists (a row that lists none takes its kind's, from
-   `REVIEW_ACTIONS`, which a test compares, kind by kind and action by action, with the shared `review_kind` set
-   (enforcer-dag `spec/statuses.json`, pinned in `lib/api/spec.lock.json` as `dag`) and with the hosted spec);
+1. every open review row, answered with the actions the row lists: Graph Watch Lite's rows and the hosted service's (from
+   enforcer-graph e3ffde1, in the pinned spec; a hosted server that has not yet been rolled out to it sends none) say
+   which actions resolve the item as it stands, and `status` shows the row's own `title` (the question a person is asked)
+   and `reason` (why it is open) with them. A row that sends no `actions` at all takes its kind's, from `REVIEW_ACTIONS`,
+   which a test compares, kind by kind and action by action, with the shared `review_kind` set (enforcer-dag
+   `spec/statuses.json`, pinned in `lib/api/spec.lock.json` as `dag`) and with the hosted spec. A row whose list is there
+   and empty says nothing resolves it as it stands: it is counted, `actions` is `[]`, and `status` offers no command that
+   the server would refuse (look in the app, or in `graphwatch inbox`);
 2. every gate on the server's frontier, whatever its status (Graph Watch Lite decides a gate that is pending, ready,
    active, blocked, failed or in needs_review once its prerequisites are finished, and such a gate is on its frontier),
    answered with `decide` and the gate's options; with no readable frontier, a gate that is `active` or `ready` and
@@ -262,6 +270,8 @@ the running dispatchers: `{graph, server, pid}`):
       "item": "node_over_cap:01a2...",
       "id": "review:node_over_cap:01a2...",
       "why": "over cap: max_turns 1 exceeded: 2 turns; attempt 1 is stopped until you answer",
+      "title": "\"Long step\" went over its cap. Raise the cap and let it continue, or stop here?",
+      "reason": "over cap: max_turns 1 exceeded: 2 turns; attempt 1 is stopped until you answer",
       "actions": ["continue", "split"],
       "held": false,
       "local": false,
@@ -277,8 +287,11 @@ the running dispatchers: `{graph, server, pid}`):
 
 - `needs_you[].kind` is `review`, `gate` or `held`. `ref` is the step's key. `item` is the review item's id (the argument
   of `graphwatch resolve`), null for a gate or a held entry. `id` is the item's stable id, the one `--attend` rings once
-  for. `review_kind` is the row's kind, null otherwise. `actions` are the words the server takes: a review row's actions,
-  a gate's options (`approve`, `reject` for a gate that declares none), and none for a `held` entry. `held` is true for a
+  for. `review_kind` is the row's kind, null otherwise. `title` and `reason` are the review row's own words (the question
+  a person is asked, why the item is open), null when the row sends none and for anything but a review row; `why` is the
+  one line the dispatcher announces it with (the reason, else the title, else what it knows). `actions` are the words the
+  server takes: a review row's actions, a gate's options (`approve`, `reject` for a gate that declares none), and none for
+  a `held` entry or for a review row nothing resolves as it stands. `held` is true for a
   gate held by its decision. `local` is true for a row worked out from a status, whose `item` is null.
 - `answer` is the exact command the text prints after `!`, `<why>` and `<n>` left for the person to fill in. It is null,
   and `instead` says where to answer, for a server that takes no decisions over its API.

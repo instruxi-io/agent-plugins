@@ -18901,7 +18901,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Every unresolved item judgment produced for this graph, oldest first: an observation stored for review as a possible duplicate (`observation_review`), a contradiction between two observations on one node (`contradiction`), a finished run whose verdict is `rejected` or `unverified` (`verdict_rejected`, `verdict_unverified`), a declared output the judge said is in the evidence but could not pin to one value (`output_uncertain`, id `out:<run_id>:<name>`, with the candidates and the line each appeared on), and a verdict waiting for a person (`verdict_pending`: escalated out of the approval policy's uncertain band, or judged under `gate_human`; under a gate policy its node stays `verifying` until the item is approved or rejected), a gate rejection the judge was not sure of (`low_confidence_rejection`, migration 091: confidence below approval.min_reject_confidence, default 0.6; the node stays `verifying` until a person approves, rejects or re-judges it), and a node whose route waits for a person (`route_undecided`, id `route:<node_id>:<epoch>:<attempt>`: the graph's routing fallback is `arbitrator`, or Jev stayed unavailable past the router's retry bound), and a remote agent's question (`a2a_input_required`, migration 095, id `a2a:<run_id>`: the A2A bridge's remote task is INPUT_REQUIRED or AUTH_REQUIRED; carries `a2a_input` with the state and the question). Items are derived from the rows judgment already writes; nothing here blocks the frontier. Pass `next_cursor` back as `cursor` for the next page. A graph the caller cannot see is a 404, never a 403.",
+        "description": "Every unresolved item judgment produced for this graph, oldest first: an observation stored for review as a possible duplicate (`observation_review`), a contradiction between two observations on one node (`contradiction`), a finished run whose verdict is `rejected` or `unverified` (`verdict_rejected`, `verdict_unverified`), a declared output the judge said is in the evidence but could not pin to one value (`output_uncertain`, id `out:<run_id>:<name>`, with the candidates and the line each appeared on), and a verdict waiting for a person (`verdict_pending`: escalated out of the approval policy's uncertain band, or judged under `gate_human`; under a gate policy its node stays `verifying` until the item is approved or rejected), a gate rejection the judge was not sure of (`low_confidence_rejection`, migration 091: confidence below approval.min_reject_confidence, default 0.6; the node stays `verifying` until a person approves, rejects or re-judges it), and a node whose route waits for a person (`route_undecided`, id `route:<node_id>:<epoch>:<attempt>`: the graph's routing fallback is `arbitrator`, or Jev stayed unavailable past the router's retry bound), and a remote agent's question (`a2a_input_required`, migration 095, id `a2a:<run_id>`: the A2A bridge's remote task is INPUT_REQUIRED or AUTH_REQUIRED; carries `a2a_input` with the state and the question). Every item carries `actions`, the actions that resolve it now (filtered through the same checks the resolve route refuses with, so a listed action is never answered `invalid_action` or `invalid_transition`, and one left out is refused when sent as it is, with `invalid_action`, `invalid_transition` or, for `merge`, `invalid_body`; an action's own arguments and the caller's role are not part of it, so `merge` on an `observation_review` item is listed only while its suspected original is a live observation on the same node, and a request that names such an observation as `into` merges without it), and `title` and `reason`, plain sentences for a person built from the node's title and the item. Items are derived from the rows judgment already writes; nothing here blocks the frontier. Pass `next_cursor` back as `cursor` for the next page. A graph the caller cannot see is a 404, never a 403.",
         "tags": [
           "review"
         ],
@@ -46357,6 +46357,17 @@
               }
             ]
           },
+          "actions": {
+            "description": "Actions are the actions that resolve this item NOW, in the order its\nkind lists them: the same check the resolve route refuses with, so an\naction listed here is never answered invalid_action (or, for a held\nnode, invalid_transition), and one left out is refused when sent as it\nis (invalid_action, invalid_transition, or invalid_body for merge).\nArguments an action needs (continue's raised cap, profile_id, text, an\nexplicit into) and the caller's role are not part of it. The one\nexception is merge: an observation_review item lists it when its\nsuspected original is a live observation on the same node, so merge with\nno into works; without one it is left out, and merge still works when\ninto names such an observation. Never null; empty only for an item\nnothing resolves as it stands.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "retry",
+              "approve"
+            ]
+          },
           "b": {
             "$ref": "#/components/schemas/internal_review.ObservationRef"
           },
@@ -46424,6 +46435,11 @@
               }
             ]
           },
+          "reason": {
+            "description": "Reason is the facts behind the title: the verdict, the cap passed, the\ncounts. Built from the rows the item already reads; may be empty.",
+            "type": "string",
+            "example": "the node is in needs_review; attempt 3 failed; 0 of 3 rejections, 3 of 3 failed reports this epoch"
+          },
           "rejections": {
             "description": "Rejections is set on a rejections_exhausted item (090), beside Verdict\n(the latest rejected run's).",
             "allOf": [
@@ -46442,6 +46458,11 @@
           },
           "suspected_original": {
             "$ref": "#/components/schemas/internal_review.ObservationRef"
+          },
+          "title": {
+            "description": "Title is what a person reads for the row: what happened to which step,\nand the question the actions answer. Built from the node's title (else\nits key) and the kind; never stored.",
+            "type": "string",
+            "example": "\"Flaky step\" is stopped until a person answers. Try it again, or approve the work?"
           },
           "verdict": {
             "$ref": "#/components/schemas/internal_review.VerdictRef"

@@ -68,6 +68,44 @@ const hostedShaped = () => {
   };
 };
 
+const FLAKY_TITLE = '"Flaky step" is stopped until a person answers. Try it again, or approve the work?';
+const FLAKY_REASON = 'the node is in needs_review; attempt 3 failed; 0 of 3 rejections, 3 of 3 failed reports this epoch';
+const CAPPED_TITLE = '"Long step" went over its cap. Raise the cap and let it continue, or stop here?';
+const CAPPED_REASON = 'over cap: max_turns 1 exceeded: 2 turns; attempt 1 is stopped until you answer';
+
+/**
+ * What the hosted service answers from enforcer-graph e3ffde1 (the spec the plugin pins): every review row lists the `actions`
+ * that resolve it now, a `title` (the question a person is asked) and a `reason` (why it is open), and the frontier carries `held`.
+ */
+const hostedNowShaped = () => ({
+  ...liteShaped(),
+  review: [
+    {
+      id: 'rejections_exhausted:n-flaky:1',
+      kind: 'rejections_exhausted',
+      graph_id: GRAPH,
+      node_id: 'n-flaky',
+      node_key: 'flaky',
+      created_at: '2026-12-21T17:08:58.697Z',
+      actions: ['retry'],
+      title: FLAKY_TITLE,
+      reason: FLAKY_REASON,
+    },
+    {
+      id: 'node_over_cap:run-9',
+      kind: 'node_over_cap',
+      graph_id: GRAPH,
+      node_id: 'n-capped',
+      node_key: 'capped',
+      created_at: '2026-12-21T17:08:58.826Z',
+      actions: ['continue', 'split'],
+      title: CAPPED_TITLE,
+      reason: CAPPED_REASON,
+      over_cap: { reason: 'max_turns 1 exceeded: 2 turns', caps: { max_turns: 1 }, run_id: 'run-9', run_status: 'running' },
+    },
+  ],
+});
+
 /** A stub graph server on a free port; `m` is read on every request, so a test can change it. */
 async function serve(m) {
   const srv = http.createServer((req, res) => {
@@ -359,4 +397,84 @@ test('status --json with no graph lists the running dispatchers as JSON', async 
   const r = await run('http://127.0.0.1:9', ['status', '--json']);
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(JSON.parse(r.out), []);
+});
+
+test("a hosted row with actions, title and reason is shown with them: the question, the reason, and the row's own answer", async () => {
+  const s = await serve(hostedNowShaped());
+  try {
+    const r = await status(s.url);
+    assert.equal(r.code, 0, r.out);
+    const c = counts(r.out);
+    assert.deepEqual(c, { needsYou: 4, nodesLine: 4, review: 2, gates: 1, held: 1, other: 0, waiting: 1 }, r.out);
+    assert.equal(sections(c), c.needsYou);
+    // the row's title is what is asked, its reason is why, and the command is the row's actions (retry alone: the table says retry|approve)
+    assert.ok(
+      r.out.includes(
+        `  flaky: ${FLAKY_TITLE}\n    reason: ${FLAKY_REASON}\n    answer: ! graphwatch resolve g1 rejections_exhausted:n-flaky:1 retry --note "<why>"\n`,
+      ),
+      r.out,
+    );
+    assert.ok(
+      r.out.includes(
+        `  capped: ${CAPPED_TITLE}\n    reason: ${CAPPED_REASON}\n    answer: ! graphwatch resolve g1 node_over_cap:run-9 continue --max-turns <n>|split --note "<why>"\n`,
+      ),
+      r.out,
+    );
+    const by = Object.fromEntries((await statusJson(s.url)).needs_you.map((i) => [i.ref, i]));
+    assert.deepEqual([by.flaky.title, by.flaky.reason, by.flaky.actions], [FLAKY_TITLE, FLAKY_REASON, ['retry']]);
+    assert.deepEqual([by.capped.title, by.capped.reason, by.capped.actions], [CAPPED_TITLE, CAPPED_REASON, ['continue', 'split']]);
+    assert.deepEqual([by.ship_gate.title, by.ship_gate.reason], [null, null], 'a gate has no row words');
+  } finally {
+    s.close();
+  }
+});
+
+test("a row's own actions beat the kind's table; a row that sends none falls back to it", async () => {
+  const m = hostedNowShaped();
+  m.nodes.push({ id: 'n-judged', key: 'judged', type: 'task', status: 'verifying', title: 'Being judged' });
+  // the run holds its node: accept is not offered (the table for this kind lists it first)
+  m.review.push({
+    id: 'verdict_unverified:run-4',
+    kind: 'verdict_unverified',
+    graph_id: GRAPH,
+    node_id: 'n-judged',
+    node_key: 'judged',
+    actions: ['rejudge', 'approve', 'reject'],
+  });
+  const s = await serve(m);
+  try {
+    const r = await status(s.url);
+    assert.equal(counts(r.out).needsYou, 5, r.out);
+    assert.match(
+      r.out,
+      /^  judged: verdict_unverified\n    answer: ! graphwatch resolve g1 verdict_unverified:run-4 rejudge\|approve\|reject --note "<why>"$/m,
+      r.out,
+    );
+    // the same row with no list at all (the hosted service before the change): the table, which still lists accept
+    delete m.review.at(-1).actions;
+    assert.match((await status(s.url)).out, /^    answer: ! graphwatch resolve g1 verdict_unverified:run-4 accept\|rejudge\|approve\|reject --note "<why>"$/m);
+  } finally {
+    s.close();
+  }
+});
+
+test('a row whose list of actions is empty is counted and has no command the server would refuse', async () => {
+  const m = hostedNowShaped();
+  m.review.find((r) => r.kind === 'rejections_exhausted').actions = [];
+  const s = await serve(m);
+  try {
+    const r = await status(s.url);
+    assert.equal(counts(r.out).needsYou, 4, 'it still needs a person');
+    assert.ok(
+      r.out.includes(
+        `  flaky: ${FLAKY_TITLE}\n    reason: ${FLAKY_REASON}\n    no action answers it as it stands; look in the app, or with: ! graphwatch inbox g1\n`,
+      ),
+      r.out,
+    );
+    assert.doesNotMatch(r.out, /resolve g1 rejections_exhausted/);
+    const row = (await statusJson(s.url)).needs_you.find((i) => i.ref === 'flaky');
+    assert.deepEqual([row.actions, row.answer], [[], 'graphwatch inbox g1']);
+  } finally {
+    s.close();
+  }
 });

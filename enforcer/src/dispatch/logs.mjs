@@ -20,6 +20,14 @@ const SECRETS = new Set();
 export function addSecret(s) {
   if (typeof s === 'string' && s.length >= 8) SECRETS.add(s);
 }
+/**
+ * The keys an environment holds are literal secrets too: the server's key, or the token of the local Graph Watch Lite app that
+ * `--lite` read from its file. The front door registers that token (src/where.mjs applyServer), but the detached dispatcher is a
+ * process of its own and gets it only through the environment: it registers what it inherited, whatever the workers run on.
+ */
+export function addEnvSecrets(env = process.env) {
+  for (const v of ['ENFORCER_API_KEY', 'GRAPH_API_KEY']) addSecret(String(env[v] ?? '').trim());
+}
 export function scrubSecrets(text, extra = []) {
   if (typeof text !== 'string' || !text) return [text, 0];
   let n = 0;
