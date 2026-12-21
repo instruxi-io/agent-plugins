@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   checkLite,
   liteHealth,
@@ -21,7 +21,7 @@ import {
   readLiteToken,
   userConfigDir,
 } from '../src/lite-local.mjs';
-import { dispatchCommand, graphwatch } from '../src/dispatch/server.mjs';
+import { dispatchCommand, dispatchDir, graphwatch } from '../src/dispatch/server.mjs';
 import { LITE_TOKEN_LABEL, applyServer, resolveServer, useServer, whereInfo, whereText } from '../src/where.mjs';
 import { addEnvSecrets, scrubSecrets } from '../src/dispatch/logs.mjs';
 import { findConfigLite } from '../src/graph/hooks/common.mjs';
@@ -88,6 +88,38 @@ const tokenSent = (seen) => seen.some((r) => JSON.stringify(r.headers).includes(
 function enforcer(args, { env, cwd }) {
   return new Promise((resolve) => {
     const c = spawn(process.execPath, [join(ROOT, 'bin', 'enforcer'), ...args], { env: { ...process.env, ...env, ENFORCER_DISPATCH_HANDOFF: '1' }, cwd });
+    let stdout = '';
+    let stderr = '';
+    c.stdout.on('data', (d) => (stdout += d));
+    c.stderr.on('data', (d) => (stderr += d));
+    c.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+/**
+ * `dispatch start` or `dispatch stop` in a process of its own, as main() runs them (useServer first, so the environment says
+ * which server is in use). The preflight is passed over and the detached dispatcher is not launched (its pid is 4242), and
+ * `stop` waits 100 ms for the dispatcher to end, not ten minutes. `env` is all it holds besides PATH: nothing of the shell
+ * the test runs in. Returns {code, stdout, stderr}.
+ */
+function dispatchRun(mode, args, { env, cwd }) {
+  const src = (f) => JSON.stringify(pathToFileURL(join(ROOT, 'src', f)).href);
+  const script = `
+    import { useServer } from ${src('where.mjs')};
+    import { start, stop } from ${src('dispatch-command.mjs')};
+    const env = { ...process.env };
+    const u = await useServer(process.argv.slice(1), { env });
+    if (u.error) { process.stderr.write(u.error + '\\n'); process.exit(2); }
+    const [mode, ...argv] = u.argv;
+    process.exitCode = mode === 'stop'
+      ? await stop(argv[0], env, 100)
+      : await start(argv, env, { check: async () => [], launch: () => ({ pid: 4242, unref() {} }) });
+  `;
+  return new Promise((resolve) => {
+    const c = spawn(process.execPath, ['--input-type=module', '-e', script, mode, ...args], {
+      env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, ENFORCER_DISPATCH_HANDOFF: '1', ...env },
+      cwd,
+    });
     let stdout = '';
     let stderr = '';
     c.stdout.on('data', (d) => (stdout += d));
@@ -524,6 +556,51 @@ test('the enforcer commands printed for a person end in --lite when the server i
     const j = await enforcer(['dispatch', 'status', 'g1', '--json', '--lite'], { env, cwd: cfgHome });
     for (const out of [r.stdout, r.stderr, none.stdout, none.stderr, j.stdout, j.stderr]) assert.ok(!out.includes(TOKEN), 'the token value is never printed');
     assert.ok(r.stdout.includes(`ENFORCER_API_KEY="$(cat '${join(home, 'token')}')"`), 'the answer lines name the token file, for the shell to read');
+  } finally {
+    await s.close();
+  }
+});
+
+test('start, stop and `one runs on` print commands that end in --lite when the server is the app: pasted into a bare shell they reach it', async () => {
+  const s = await server({ lite: true, gate: true });
+  try {
+    const home = liteDir({ port: s.port });
+    const base = `http://127.0.0.1:${s.port}`;
+    const q = (v) => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(v) ? v : `'${v.replace(/'/g, "'\\''")}'`);
+    const cfgHome = tmp();
+    const env = { GWLITE_HOME: home, ENFORCER_CONFIG_HOME: cfgHome, HOME: cfgHome };
+    const status = `GWLITE_HOME=${q(home)} enforcer dispatch status g1 --lite`;
+    // the dispatcher's state directory for g1 on the app (a name of its own: the same graph id on two servers is two graphs)
+    const dir = dispatchDir('g1', { ENFORCER_BASE_URL: base, ENFORCER_CONFIG_HOME: cfgHome });
+    const pids = () => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'pids.json'), JSON.stringify({ dispatcher: process.pid, server: base, workers: {} }));
+    };
+
+    // nothing runs: it starts, and says how to see what it does
+    const started = await dispatchRun('start', ['g1', '--lite', '--no-routes'], { env, cwd: cfgHome });
+    assert.equal(started.code, 0, started.stdout + started.stderr);
+    assert.ok(started.stdout.includes(`dispatching g1: pid 4242. See what it is doing: ${status}\n`), started.stdout);
+
+    // one runs (this process stands for it): the refusal to start a second says where to look
+    pids();
+    const refused = await dispatchRun('start', ['g1', '--lite', '--no-routes'], { env, cwd: cfgHome });
+    assert.equal(refused.code, 3, refused.stdout + refused.stderr);
+    assert.ok(refused.stderr.includes(`already running for g1 (pid ${process.pid}); see: ${status}\n`), refused.stderr);
+
+    // stop: the dispatcher does not end within the wait, so it says how to check
+    const stopped = await dispatchRun('stop', ['g1', '--lite'], { env, cwd: cfgHome });
+    assert.equal(stopped.code, 1, stopped.stdout + stopped.stderr);
+    assert.ok(stopped.stdout.includes(`still draining (pid ${process.pid}); check: ${status}\n`), stopped.stdout);
+
+    // the app is not the server in use (nothing names it): `stop g1` finds no dispatcher there, and names the one on the app
+    const other = await dispatchRun('stop', ['g1'], { env, cwd: cfgHome });
+    assert.equal(other.code, 0, other.stdout + other.stderr);
+    assert.ok(other.stdout.includes('no dispatcher is running for g1\n'), other.stdout);
+    assert.ok(other.stdout.includes(`one runs on ${base}: GWLITE_HOME=${q(home)} enforcer dispatch stop g1 --lite\n`), other.stdout);
+
+    // the key is on none of these lines
+    for (const r of [started, refused, stopped, other]) assert.ok(!r.stdout.includes(TOKEN) && !r.stderr.includes(TOKEN), 'the token value is never printed');
   } finally {
     await s.close();
   }

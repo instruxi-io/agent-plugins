@@ -147,7 +147,8 @@ const tailLine = (p) => {
   }
 };
 
-export async function start(argv, env = process.env) {
+/** `check` and `launch` are the preflight and the detached start; a test gives its own, so the lines this prints can be run without a real plan. */
+export async function start(argv, env = process.env, { check = preflight, launch = spawn } = {}) {
   const graph = graphArg(argv);
   const flag = (n) => flagValue(argv, n);
   const repoRoot = flag('--repo-root');
@@ -170,7 +171,7 @@ export async function start(argv, env = process.env) {
     const { main: runtime } = await import('./dispatch/run.mjs');
     return runtime(['--graph', graph, ...argv.filter((a) => a !== graph)], env);
   }
-  const res = await preflight({ graph, env, ...preflightOptions(argv) });
+  const res = await check({ graph, env, ...preflightOptions(argv) });
   for (const r of res) process.stdout.write(`${r.ok ? 'ok  ' : 'fail'}  ${r.name}: ${r.line}\n`);
   if (res.some((r) => !r.ok)) {
     process.stderr.write('enforcer dispatch: preflight failed, nothing started\n');
@@ -218,7 +219,7 @@ export async function start(argv, env = process.env) {
     ...extra,
   ];
   const out = openSync(join(dir, 'dispatcher.out'), 'a');
-  const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', out, out], env });
+  const child = launch(process.execPath, args, { detached: true, stdio: ['ignore', out, out], env });
   child.unref();
   writeFileSync(join(dir, 'dispatcher.pid'), String(child.pid));
   process.stdout.write(`dispatching ${graph}: pid ${child.pid}. See what it is doing: ${inUse(`status ${graph}`, env)}\n`);
