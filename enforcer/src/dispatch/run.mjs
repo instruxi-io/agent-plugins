@@ -131,13 +131,18 @@ export function retryWaits(
 /** The harness a worker was launched on; a worker without one (an older record) is claude. */
 export const workerHarness = (w) => w?.harness || 'claude';
 
-/** A worker's pids.json meta beyond start and nonce: the harness, model and route it was launched on. */
+/**
+ * A worker's pids.json meta beyond start and nonce: the harness, model and route it was launched on. `token_env` is the NAME of
+ * the variable its route reads the endpoint's token from (never the token): `enforcer dispatch tail`, a process of its own,
+ * redacts that token from the live stream when the same variable is set in its environment.
+ */
 export const routeMeta = (w) => ({
   harness: workerHarness(w),
   ...(w.model ? { model: w.model } : {}),
   ...(w.tier ? { tier: w.tier } : {}),
   ...(w.route ? { route: w.route } : {}),
   ...(w.endpoint ? { endpoint: w.endpoint.url, api: w.endpoint.api } : {}),
+  ...(w.endpoint?.token_env ? { token_env: w.endpoint.token_env } : {}),
   ...(w.fallbackFrom ? { fallback_from: w.fallbackFrom.route, fallback_reason: w.fallbackFrom.reason } : {}),
 });
 

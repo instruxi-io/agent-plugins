@@ -45,9 +45,19 @@ export function scrubSecrets(text, extra = []) {
   });
   return [text, n];
 }
+/**
+ * The redaction a finished worker stream gets (redactFile), for text in memory: the literal secrets first (the registered
+ * ones and `extra`), then the patterns of src/graph/redact.mjs. Returns [text, count]. `enforcer dispatch tail` runs every
+ * line it prints through this, because a live stream is redacted on disk only when its worker exits.
+ */
+export function redactText(text, extra = []) {
+  const [lit, k] = scrubSecrets(text, extra);
+  const [out, m] = redact(lit);
+  return [out, k + m];
+}
 const clean = (v) => {
   if (typeof v !== 'string') return v;
-  return redact(scrubSecrets(v)[0])[0];
+  return redactText(v)[0];
 };
 
 /** One JSON line: {ts (ISO), level, event, key, run, fields}. Secrets in strings are redacted. */
@@ -87,9 +97,7 @@ export function openStream(path) {
 /** Redact a finished stream in place (tool outputs may echo a token); returns the redaction count. */
 export function redactFile(path, secrets = []) {
   try {
-    const [lit, k] = scrubSecrets(readFileSync(path, 'utf8'), secrets);
-    const [text, m] = redact(lit);
-    const n = k + m;
+    const [text, n] = redactText(readFileSync(path, 'utf8'), secrets);
     if (n) writeFileSync(path, text, { mode: 0o600 });
     chmodSync(path, 0o600);
     return n;

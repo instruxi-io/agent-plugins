@@ -177,6 +177,8 @@ The one command is `/enforcer:dispatch <graph-id>` (or `enforcer dispatch <graph
 
 It will ask three things of you: resolve the gates (smoke tests and releases are never dispatched), look at the review items where a verdict needs a person, and unblock a node marked "landing blocked" (a conflict or CI outage the dispatcher could not clear) or "needs you". Merged work is reported as done, never as failed.
 
+To watch it work, `enforcer dispatch tail <graph>` follows the dispatcher's log as it is written, `--node <key>` follows one step's current attempt (what the worker said, one line for each tool call, its errors), and `--workers` follows the dispatcher and every running worker in one stream, each worker's lines starting with its step. Every line is redacted before it is shown, and `--no-follow` prints what is there and exits. See "Following it" in [DISPATCHER.md](DISPATCHER.md).
+
 
 ### Autocompact
 
