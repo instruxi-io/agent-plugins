@@ -23,6 +23,7 @@
     "mcp.json",
     ".mcp.json",
     "docs/graph",
+    "docs/herdr.md",
     "README.md",
     "LICENSE",
     "!**/test/**",

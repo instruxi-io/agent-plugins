@@ -12,6 +12,7 @@
 // (src/herdr/index.mjs), and a workspace_cwd that is the plugin directory says nothing about the workspace and is
 // dropped here.
 import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 /** The file a dispatcher running in a Herdr pane writes in its state directory (plan WP2.2): {pane_id, pid}. While it
@@ -75,6 +76,20 @@ export function herdrContext(env = process.env) {
     action: s(env.HERDR_PLUGIN_ACTION_ID),
     json: j,
   };
+}
+
+/**
+ * Where Herdr keeps the plugin's state directory, for a command that is not one of the plugin's own and so has no
+ * HERDR_PLUGIN_STATE_DIR (the doctor, run from a shell): $XDG_STATE_HOME/herdr/plugins/<id>, which is what Herdr 0.9.5
+ * gave a plugin on Linux (plan Appendix C; the default of XDG_STATE_HOME is ~/.local/state). Not seen on macOS: there
+ * this may name a directory that is not there, and what is kept in it (the plan picked for a workspace) is then not found.
+ */
+export function pluginStateDir(pluginId, env = process.env) {
+  const own = s(env.HERDR_PLUGIN_STATE_DIR);
+  if (own) return own;
+  const home = s(env.HOME) || s(env.USERPROFILE) || homedir();
+  const base = s(env.XDG_STATE_HOME) || join(home, '.local', 'state');
+  return join(base, 'herdr', 'plugins', pluginId);
 }
 
 /**
