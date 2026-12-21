@@ -10,6 +10,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { fakeGraphwatch, fakeHerdr, lines, sleep, until } from './helpers.mjs';
 
 const SKIP = process.platform === 'win32' ? 'the Herdr plugin runs on Linux and macOS only' : false;
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -61,29 +62,6 @@ const REC = join(D, 'rec');
 let server;
 let port;
 
-const fakeHerdr = `#!/usr/bin/env node
-const fs = require('node:fs');
-fs.appendFileSync(process.env.FAKE_HERDR_LOG, JSON.stringify({ argv: process.argv.slice(2), env: process.env }) + '\\n');
-if (process.argv[2] === 'notification') process.stdout.write(JSON.stringify({ shown: false, reason: 'disabled' }));
-else process.stdout.write('{"ok":true}');
-process.exit(Number(process.env.FAKE_HERDR_EXIT || 0));
-`;
-
-const fakeGraphwatch = `#!/usr/bin/env node
-const fs = require('node:fs');
-const argv = process.argv.slice(2);
-if (argv[0] === '--version') { process.stdout.write('graphwatch ' + (process.env.FAKE_GW_VERSION || 'v0.13.0') + '\\n'); process.exit(0); }
-if (argv[0] === '--help') { process.stdout.write(process.env.FAKE_GW_HELP || ''); process.exit(0); }
-const rec = (o) => fs.appendFileSync(process.env.FAKE_GW_LOG, JSON.stringify(o) + '\\n');
-rec({ argv, env: process.env, pid: process.pid });
-if (process.env.FAKE_GW_EXIT) process.exit(Number(process.env.FAKE_GW_EXIT));
-const i = argv.indexOf('--status-file');
-if (i >= 0) fs.writeFileSync(argv[i + 1], JSON.stringify({ graph: 'g-1', needs_you: 2, running: 1, done: 1, total: 8, state: 'needs_you', updated_at: 'now' }));
-process.on('SIGHUP', () => { rec({ signal: 'SIGHUP' }); if (i >= 0) fs.writeFileSync(argv[i + 1], JSON.stringify({ graph: 'g-1', needs_you: 2, running: 1, done: 1, total: 8, state: 'stopped' })); process.exit(0); });
-process.on('SIGINT', () => { rec({ signal: 'SIGINT' }); process.exit(0); });
-setInterval(() => {}, 1000);
-`;
-
 before(async () => {
   for (const d of [BIN, LITE, STATE, join(WS, '.enforcer'), REC]) mkdirSync(d, { recursive: true });
   writeFileSync(join(BIN, 'herdr'), fakeHerdr);
@@ -129,24 +107,6 @@ function herdrEnv(extra = {}, name = 'rec') {
     FAKE_GW_LOG: join(REC, `${name}.gw.jsonl`),
     ...extra,
   };
-}
-
-const lines = (f) =>
-  existsSync(f)
-    ? readFileSync(f, 'utf8')
-        .split('\n')
-        .filter(Boolean)
-        .map((l) => JSON.parse(l))
-    : [];
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, ms = 8000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    const v = fn();
-    if (v) return v;
-    await sleep(50);
-  }
-  return fn();
 }
 
 /** Every file recorded so far must be free of the key. */
@@ -378,7 +338,8 @@ test('the reporter reports changes only, rate limited, stands back for a dispatc
     calls.push(a);
     return { ok: !fail, out: '', err: fail ? 'boom' : '' };
   };
-  const r = startReporter({ ctx: { paneId: 'w1:p3' }, statusFile: f, call, now: () => t, everyMs: 1e9, dispatcherReports: () => dispatcher });
+  // the sidebar tokens have their own test (setup.test.mjs): this one counts the agent reports alone
+  const r = startReporter({ ctx: { paneId: 'w1:p3' }, statusFile: f, call, now: () => t, everyMs: 1e9, dispatcherReports: () => dispatcher, tokens: false });
   const write = (o) => writeFileSync(f, JSON.stringify(o));
   await r.tick();
   assert.equal(calls.length, 0, 'nothing before the file exists');

@@ -19,11 +19,10 @@ export const REPORT_AGENT = 'graphwatch';
 const MAX_OUT = 64 * 1024;
 
 /**
- * Run `herdr <args>` with the binary in ctx.bin. Resolves {ok, out, err, code}; never rejects. Outside Herdr (no
- * HERDR_ENV=1 or no binary) nothing is run and ok is false.
+ * Run `<bin> <args>` (a Herdr binary) with a timeout. Resolves {ok, out, err, code}; never rejects. For the commands
+ * that run outside Herdr too (install, doctor); inside a pane `herdr()` below is the one to use.
  */
-export function herdr(ctx, args, { timeoutMs = HERDR_TIMEOUT_MS, spawnImpl = spawn } = {}) {
-  if (!ctx?.inHerdr || !ctx.bin) return Promise.resolve({ ok: false, out: '', err: 'not running inside Herdr', code: null });
+export function runHerdr(bin, args, { timeoutMs = HERDR_TIMEOUT_MS, spawnImpl = spawn, env = undefined } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let err = '';
@@ -36,9 +35,9 @@ export function herdr(ctx, args, { timeoutMs = HERDR_TIMEOUT_MS, spawnImpl = spa
     };
     let child;
     try {
-      child = spawnImpl(ctx.bin, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      child = spawnImpl(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...(env ? { env } : {}) });
     } catch (e) {
-      resolve({ ok: false, out: '', err: `could not run ${ctx.bin}: ${/** @type {Error} */ (e).message}`, code: null });
+      resolve({ ok: false, out: '', err: `could not run ${bin}: ${/** @type {Error} */ (e).message}`, code: null });
       return;
     }
     const timer = /** @type {any} */ (setTimeout)(() => {
@@ -54,9 +53,37 @@ export function herdr(ctx, args, { timeoutMs = HERDR_TIMEOUT_MS, spawnImpl = spa
     child.stderr?.on('data', (d) => {
       if (err.length < MAX_OUT) err += d;
     });
-    child.on('error', (e) => finish({ ok: false, out, err: `could not run ${ctx.bin}: ${e.message}`, code: null }));
+    child.on('error', (e) => finish({ ok: false, out, err: `could not run ${bin}: ${e.message}`, code: null }));
     child.on('close', (code) => finish({ ok: code === 0, out, err, code }));
   });
+}
+
+/**
+ * Run `herdr <args>` with the binary in ctx.bin. Resolves {ok, out, err, code}; never rejects. Outside Herdr (no
+ * HERDR_ENV=1 or no binary) nothing is run and ok is false.
+ */
+export function herdr(ctx, args, { timeoutMs = HERDR_TIMEOUT_MS, spawnImpl = spawn } = {}) {
+  if (!ctx?.inHerdr || !ctx.bin) return Promise.resolve({ ok: false, out: '', err: 'not running inside Herdr', code: null });
+  return runHerdr(ctx.bin, args, { timeoutMs, spawnImpl });
+}
+
+/**
+ * Start `herdr <args>` in a session of its own and do not wait for it: for the one thing a closing pane must still get done
+ * (clearing a workspace's sidebar token, which outlives the pane). Closing a pane sends SIGHUP to the pane's whole process
+ * group, twice within about twenty milliseconds, and then kills it: an ordinary child of the pane dies with the signal
+ * before it has finished (seen on Herdr 0.9.5: spawnSync answered signal SIGHUP after 12 ms), while one in its own session
+ * completes. Nothing is left running: the call is over in a few milliseconds.
+ */
+export function fireHerdr(ctx, args, { spawnImpl = spawn } = {}) {
+  if (!ctx?.inHerdr || !ctx.bin) return false;
+  try {
+    const child = spawnImpl(ctx.bin, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on?.('error', () => {});
+    child.unref?.();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -104,6 +131,25 @@ export function reportArgs(ctx, { state, message = '', seq }) {
   if (message) args.push('--message', message);
   args.push('--seq', String(seq));
   return args;
+}
+
+/**
+ * The sidebar token the plan pane reports, shown as `$needs` in the rows of the person's config (snippets.mjs prints
+ * them): "4 need you", and nothing (the token cleared) while nothing needs a person. Herdr shows a token only when a row
+ * lists it, and expires it after TOKEN_TTL_MS unless it is reported again (the pane that reports it can be killed).
+ */
+export const NEEDS_TOKEN = 'needs';
+export const TOKEN_TTL_MS = 180000;
+
+/**
+ * `herdr pane report-metadata` (for this pane's Agent row) or `herdr workspace report-metadata` (for its Space row),
+ * setting the `needs` token to `text`, or clearing it when `text` is empty. Null when there is nothing to address.
+ */
+export function tokenArgs(ctx, { scope, text, seq }) {
+  const target = scope === 'workspace' ? ctx.workspaceId : ctx.paneId;
+  if (!target) return null;
+  const set = text ? ['--token', `${NEEDS_TOKEN}=${text}`, '--ttl-ms', String(TOKEN_TTL_MS)] : ['--clear-token', NEEDS_TOKEN];
+  return [scope, 'report-metadata', target, '--source', REPORT_SOURCE, ...set, '--seq', String(seq)];
 }
 
 /** Clear this pane's report. release-agent needs --agent as well as --source. */
