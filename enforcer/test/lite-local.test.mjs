@@ -108,15 +108,17 @@ function dispatchRun(mode, args, { env, cwd }) {
     import { useServer } from ${src('where.mjs')};
     import { start, stop } from ${src('dispatch-command.mjs')};
     const env = { ...process.env };
-    const u = await useServer(process.argv.slice(1), { env });
+    const u = await useServer(process.argv.slice(2), { env });
     if (u.error) { process.stderr.write(u.error + '\\n'); process.exit(2); }
     const [mode, ...argv] = u.argv;
     process.exitCode = mode === 'stop'
       ? await stop(argv[0], env, 100)
       : await start(argv, env, { check: async () => [], launch: () => ({ pid: 4242, unref() {} }) });
   `;
+  const file = join(tmp(), 'dispatch-run.mjs');
+  writeFileSync(file, script);
   return new Promise((resolve) => {
-    const c = spawn(process.execPath, ['--input-type=module', '-e', script, mode, ...args], {
+    const c = spawn(process.execPath, [file, mode, ...args], {
       env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, ENFORCER_DISPATCH_HANDOFF: '1', ...env },
       cwd,
     });
@@ -577,16 +579,21 @@ test('start, stop and `one runs on` print commands that end in --lite when the s
       writeFileSync(join(dir, 'pids.json'), JSON.stringify({ dispatcher: process.pid, server: base, workers: {} }));
     };
 
-    // nothing runs: it starts, and says how to see what it does
-    const started = await dispatchRun('start', ['g1', '--lite', '--no-routes'], { env, cwd: cfgHome });
-    assert.equal(started.code, 0, started.stdout + started.stderr);
-    assert.ok(started.stdout.includes(`dispatching g1: pid 4242. See what it is doing: ${status}\n`), started.stdout);
-
-    // one runs (this process stands for it): the refusal to start a second says where to look
+    const results = [];
+    // `start` is not supported on Windows (it refuses before anything else); `stop` and `one runs on` are
+    if (process.platform !== 'win32') {
+      // nothing runs: it starts, and says how to see what it does
+      const started = await dispatchRun('start', ['g1', '--lite', '--no-routes'], { env, cwd: cfgHome });
+      assert.equal(started.code, 0, started.stdout + started.stderr);
+      assert.ok(started.stdout.includes(`dispatching g1: pid 4242. See what it is doing: ${status}\n`), started.stdout);
+      // one runs (this process stands for it): the refusal to start a second says where to look
+      pids();
+      const refused = await dispatchRun('start', ['g1', '--lite', '--no-routes'], { env, cwd: cfgHome });
+      assert.equal(refused.code, 3, refused.stdout + refused.stderr);
+      assert.ok(refused.stderr.includes(`already running for g1 (pid ${process.pid}); see: ${status}\n`), refused.stderr);
+      results.push(started, refused);
+    }
     pids();
-    const refused = await dispatchRun('start', ['g1', '--lite', '--no-routes'], { env, cwd: cfgHome });
-    assert.equal(refused.code, 3, refused.stdout + refused.stderr);
-    assert.ok(refused.stderr.includes(`already running for g1 (pid ${process.pid}); see: ${status}\n`), refused.stderr);
 
     // stop: the dispatcher does not end within the wait, so it says how to check
     const stopped = await dispatchRun('stop', ['g1', '--lite'], { env, cwd: cfgHome });
@@ -600,7 +607,7 @@ test('start, stop and `one runs on` print commands that end in --lite when the s
     assert.ok(other.stdout.includes(`one runs on ${base}: GWLITE_HOME=${q(home)} enforcer dispatch stop g1 --lite\n`), other.stdout);
 
     // the key is on none of these lines
-    for (const r of [started, refused, stopped, other]) assert.ok(!r.stdout.includes(TOKEN) && !r.stderr.includes(TOKEN), 'the token value is never printed');
+    for (const r of [...results, stopped, other]) assert.ok(!r.stdout.includes(TOKEN) && !r.stderr.includes(TOKEN), 'the token value is never printed');
   } finally {
     await s.close();
   }
