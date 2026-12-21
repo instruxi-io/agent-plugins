@@ -20,10 +20,12 @@ test('the manifest carries the package version, the id, the Herdr version the sp
   assert.deepEqual(m.platforms, ['linux', 'macos']);
 });
 
-test('placements: the plan is a tab, needs-you and the picker popups, the log and the dispatcher splits', () => {
+test('placements: the plan is a tab, needs-you and the picker popups, the log, the workers and the dispatcher splits', () => {
   const by = Object.fromEntries(manifest().panes.map((p) => [p.id, p]));
-  assert.deepEqual(Object.keys(by).sort(), ['dispatch', 'log', 'needs-you', 'pick', 'plan']);
+  assert.deepEqual(Object.keys(by).sort(), ['dispatch', 'log', 'needs-you', 'pick', 'plan', 'workers']);
   assert.equal(by.dispatch.placement, 'split');
+  assert.equal(by.workers.placement, 'split');
+  assert.equal(by.workers.title, 'Workers', 'its own title: the log pane would say Dispatcher and workers over the workers alone');
   assert.equal(by.plan.placement, 'tab');
   assert.equal(by['needs-you'].placement, 'popup');
   assert.equal(by.pick.placement, 'popup');
@@ -31,14 +33,16 @@ test('placements: the plan is a tab, needs-you and the picker popups, the log an
   for (const p of Object.values(by)) assert.deepEqual(p.command, ['node', 'bin/enforcer', 'herdr', 'pane', p.id]);
 });
 
-test('one action per pane, plus status, stop and stop-now; every command is relative to the plugin directory and none passes --cwd', () => {
+test("one action per pane (but the layout's workers), plus open-layout, status, stop and stop-now; every command is relative to the plugin directory and none passes --cwd", () => {
   const m = manifest();
   assert.deepEqual(
     m.actions.map((a) => a.id),
-    [...PANES.map((p) => p.action), 'status', 'stop', 'stop-now'],
+    [...PANES.filter((p) => p.action).map((p) => p.action), 'open-layout', 'status', 'stop', 'stop-now'],
   );
-  assert.equal(ACTIONS.length, PANES.length + 3);
+  assert.equal(ACTIONS.length, PANES.length + 3, 'one per pane but the workers, which open-layout opens, and the four others');
+  assert.equal(paneForAction('workers'), null);
   assert.equal(paneForAction('dispatch')?.id, 'dispatch', 'the dispatch action opens the dispatcher pane');
+  assert.equal(paneForAction('open-layout'), null, 'the layout is no pane of its own: it opens the plan, dispatch and log panes');
   for (const a of m.actions) {
     assert.deepEqual(a.command, ['node', 'bin/enforcer', 'herdr', 'action', a.id]);
     assert.deepEqual(a.contexts, ['workspace']);

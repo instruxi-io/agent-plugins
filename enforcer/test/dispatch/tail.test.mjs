@@ -665,13 +665,68 @@ test('a file that goes away and comes back is read again from its start', () => 
   assert.deepEqual(f.poll().lines, ['four']);
 });
 
+test('--workers-only follows the running workers and not the dispatcher log: the dispatcher pane beside it already prints that', async () => {
+  const state = stateDir();
+  const alive = new Set([4242, 5151]);
+  pids(state, { dispatcher: 4242, workers: { prep: 5151 } });
+  log(state, 'dispatcher.log', '12:00:01 launch prep\n');
+  stream(state, 'prep.1.jsonl', said('prep starts'));
+  // --workers shows both (what it always did)
+  const both = await once(state, { workers: true, isAlive: (p) => alive.has(p) });
+  assert.equal(both.out, '12:00:01 launch prep\n[prep] prep starts\n');
+  // --workers-only shows the worker alone, from the first look and as it goes on
+  const f = follow(state, { workersOnly: true, isAlive: (p) => alive.has(p) });
+  try {
+    await until('the worker line', () => f.out().includes('[prep] prep starts\n'));
+    log(state, 'dispatcher.log', '12:00:09 a dispatcher line that comes later\n');
+    stream(state, 'prep.1.jsonl', said('prep goes on'));
+    await until('the next worker line', () => f.out().includes('[prep] prep goes on\n'));
+    await sleep(60);
+  } finally {
+    await f.stop();
+  }
+  assert.equal(f.out(), '[prep] prep starts\n[prep] prep goes on\n', 'not one line of the dispatcher log');
+  assert.ok(!f.err().includes('no dispatcher log'), 'it does not wait for or complain about a log it does not read');
+});
+
+test('--workers-only with no dispatcher running says there are no workers, and is no error to follow', async () => {
+  const state = stateDir();
+  log(state, 'dispatcher.log', '12:00:01 exiting 0\n');
+  stream(state, 'prep.1.jsonl', said('an old line'));
+  const r = await once(state, { workersOnly: true });
+  assert.equal(r.out, '', "what was logged before is the dispatcher pane's to show, and a worker that is not running is not followed");
+  assert.match(r.err, /no dispatcher is running for g1, so no workers; nothing to show/);
+  assert.equal(r.code, 1);
+  const f = follow(state, { workersOnly: true });
+  try {
+    await until('the note', () => f.err().includes('no dispatcher is running for g1, so no workers; waiting in case one starts'));
+  } finally {
+    await f.stop();
+  }
+  assert.equal(f.out(), '');
+});
+
 // ---- the command line
 
 test('arguments: the graph, --node, --workers, --lines, --no-follow, --color and what they refuse', () => {
-  assert.deepEqual(parseTailArgs(['g1']), { graph: 'g1', node: null, workers: false, follow: true, lines: 20, color: false, help: false, pollMs: undefined });
+  assert.deepEqual(parseTailArgs(['g1']), {
+    graph: 'g1',
+    node: null,
+    workers: false,
+    workersOnly: false,
+    follow: true,
+    lines: 20,
+    color: false,
+    help: false,
+    pollMs: undefined,
+  });
   const o = /** @type {any} */ (parseTailArgs(['--node=prep', 'g1', '-n', '5', '--no-follow', '--color']));
   assert.deepEqual([o.graph, o.node, o.lines, o.follow, o.color], ['g1', 'prep', 5, false, true]);
   assert.equal(/** @type {any} */ (parseTailArgs(['--workers'])).workers, true);
+  // --workers-only is --workers without the dispatcher's own log
+  const only = /** @type {any} */ (parseTailArgs(['g1', '--workers-only']));
+  assert.deepEqual([only.workers, only.workersOnly], [true, true]);
+  assert.equal(/** @type {any} */ (parseTailArgs(['--workers'])).workersOnly, false);
   assert.match(/** @type {any} */ (parseTailArgs(['--lines', 'many'])).error, /number of lines/);
   assert.match(/** @type {any} */ (parseTailArgs(['--node'])).error, /needs a value/);
   assert.match(/** @type {any} */ (parseTailArgs(['--bogus'])).error, /unknown option --bogus/);
@@ -692,6 +747,7 @@ test('the command refuses what it cannot follow: no graph, an unsafe name, both 
   assert.equal((await command(['../x'])).code, 2);
   assert.equal((await command(['g1', '--node', 'a/b'])).code, 2);
   assert.equal((await command(['g1', '--node', 'a', '--workers'])).code, 2);
+  assert.equal((await command(['g1', '--node', 'a', '--workers-only'])).code, 2, 'one step or the workers, not both');
   assert.equal((await command(['g1', '--lines', 'x'])).code, 2);
   const help = await command(['--help']);
   assert.equal(help.code, 0);
@@ -771,6 +827,21 @@ test('the real command: the key the environment holds never reaches the output, 
   assert.equal(a.out, '12:00:01 sign-in with [redacted:secret]\n');
   assert.equal(b.out, '> Bash: echo [redacted:secret]\n! Bash failed: [redacted:secret] failed\n');
   for (const r of [a, b]) assert.ok(!(r.out + r.err).includes(KEY) && !r.out.includes('\x1b'), r.out + r.err);
+});
+
+test('the real command: --workers-only shows a running worker and not the dispatcher log; --workers shows both', async () => {
+  const home = tmp();
+  const dir = liveState(home);
+  // the dispatcher is this process (alive), the worker too
+  writeFileSync(join(dir, 'pids.json'), JSON.stringify({ dispatcher: process.pid, workers: { prep: process.pid } }));
+  writeFileSync(join(dir, 'dispatcher.log'), '12:00:01 launch prep\n');
+  writeFileSync(join(dir, 'logs', 'prep.1.jsonl'), said('prep starts'));
+  const only = run(['g1', '--workers-only', '--no-follow'], { home });
+  const both = run(['g1', '--workers', '--no-follow'], { home });
+  assert.equal((await only.closed).code, 0, only.err);
+  assert.equal((await both.closed).code, 0, both.err);
+  assert.equal(only.out, '[prep] prep starts\n');
+  assert.equal(both.out, '12:00:01 launch prep\n[prep] prep starts\n');
 });
 
 test('the real command: Ctrl-C and a hang-up end it with exit 0 and no stack trace', async (t) => {

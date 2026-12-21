@@ -23,6 +23,18 @@ export const DISPATCHER_PANE_FILE = 'herdr-pane.json';
 export const OPEN_GRAPH_VAR = 'ENFORCER_HERDR_GRAPH';
 export const OPEN_BASE_VAR = 'ENFORCER_HERDR_BASE';
 export const OPEN_LITE_VAR = 'ENFORCER_HERDR_LITE';
+/** The workspace's directory, for a pane opened by the layout action (see herdrContext). A path, never a key. */
+export const OPEN_CWD_VAR = 'ENFORCER_HERDR_CWD';
+/** `layout`: the picker, once a plan is chosen, opens the whole layout and not only the plan pane. */
+export const OPEN_THEN_VAR = 'ENFORCER_HERDR_THEN';
+
+/**
+ * The values to open a pane with for a plan: its graph, and its server as the Lite app (found again by the pane) or as
+ * an address. {NAME: value}; never a key.
+ */
+export function openEnv({ graph, server = null, lite = false }) {
+  return { [OPEN_GRAPH_VAR]: graph, ...(lite ? { [OPEN_LITE_VAR]: '1' } : server ? { [OPEN_BASE_VAR]: server } : {}) };
+}
 
 const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);
 const s = (x) => (typeof x === 'string' && x ? x : null);
@@ -59,6 +71,9 @@ export function herdrContext(env = process.env) {
   const inHerdr = env.HERDR_ENV === '1' && !!s(env.HERDR_BIN_PATH);
   const root = s(env.HERDR_PLUGIN_ROOT);
   const cwd = s(j.workspace_cwd);
+  // a pane the layout action opened is told the workspace's directory: it is opened right after the plan tab, whose process
+  // is still in the plugin directory then, and Herdr would call that the workspace's directory (seen on Herdr 0.9.5)
+  const given = s(env[OPEN_CWD_VAR]);
   return {
     inHerdr,
     bin: s(env.HERDR_BIN_PATH),
@@ -69,7 +84,7 @@ export function herdrContext(env = process.env) {
     paneId: s(env.HERDR_PANE_ID),
     tabId: s(env.HERDR_TAB_ID) || s(j.tab_id),
     workspaceId: s(env.HERDR_WORKSPACE_ID) || s(j.workspace_id),
-    workspaceCwd: cwd && !same(cwd, root) ? cwd : null,
+    workspaceCwd: given || (cwd && !same(cwd, root) ? cwd : null),
     workspaceLabel: s(j.workspace_label),
     focusedPaneId: s(j.focused_pane_id),
     entrypoint: s(env.HERDR_PLUGIN_ENTRYPOINT_ID),

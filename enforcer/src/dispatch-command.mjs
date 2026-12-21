@@ -36,7 +36,7 @@ export const HELP = `usage: enforcer dispatch <graph> [--lite] [--workers N] [--
        enforcer dispatch status [<graph>] [--json] [--lite]                            what it is doing and what it needs from you (--json: the same, for a program to read)
        enforcer dispatch prune [--yes] [--repo-root dir]                               list (or with --yes remove) worktrees whose PR merged and no live worker holds
        enforcer dispatch stop <graph> [--now] [--lite]                                 finish running workers, start no new ones, then exit (--now: stop them now and give their steps back)
-       enforcer dispatch tail [<graph>] [--node <key>|--workers] [--no-follow] [--lines N] [--lite]   follow the dispatcher's log, one step's current attempt, or every running worker, as plain lines (tail --help)
+       enforcer dispatch tail [<graph>] [--node <key>|--workers|--workers-only] [--no-follow] [--lines N] [--lite]   follow the dispatcher's log, one step's current attempt, or every running worker (--workers-only: not the dispatcher's log), as plain lines (tail --help)
        enforcer dispatch watch [--for me|mine] [--agent name] [--max-graphs N]         daemon: keep a dispatcher on every graph the work lobby offers you (watch --help)
        enforcer dispatch unpark <graph-id>                                              let the watcher start a graph it parked after nodes were left for a person
 defaults: ${DEFAULTS.workers} workers, no model cap (each tier's model, or its route's), routes from --routes / ENFORCER_ROUTES / the graph / routes.json, handoff notes ${DEFAULTS.handoff} (--handoff off), warm sessions ${DEFAULTS.warm} (--warm; claude only)

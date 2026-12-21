@@ -104,18 +104,24 @@ export function fireHerdr(ctx, args, { spawnImpl = spawn } = {}) {
  * The arguments that open one of this plugin's panes with `placement` (the manifest's when not given), with the flags
  * that placement takes and no others (plan 5.4a item 3), and `env` as --env NAME=value (graph and server only: never a
  * key). Null when a split or zoomed pane has no pane to split, or a tab no workspace.
+ *
+ * A split or zoomed pane is of `target` (a pane id; else the pane the action ran from, else the context's focused pane),
+ * and a split goes `direction` right or down of it (left to Herdr when not given). A tab is in `workspace` (else the
+ * context's).
  */
-export function paneOpenArgs(ctx, entrypoint, { placement = null, env = {}, focus = true } = {}) {
+export function paneOpenArgs(ctx, entrypoint, { placement = null, env = {}, focus = true, target = null, direction = null, workspace = null } = {}) {
   const pane = paneById(entrypoint);
   const where = placement || pane?.placement || 'overlay';
   const args = ['plugin', 'pane', 'open', '--plugin', PLUGIN_ID, '--entrypoint', entrypoint, '--placement', where];
   if (where === 'split' || where === 'zoomed') {
-    const target = ctx.paneId || ctx.focusedPaneId;
-    if (!target) return null;
-    args.push('--target-pane', target);
+    const of = target || ctx.paneId || ctx.focusedPaneId;
+    if (!of) return null;
+    args.push('--target-pane', of);
+    if (where === 'split' && direction) args.push('--direction', direction);
   } else if (where === 'tab') {
-    if (!ctx.workspaceId) return null;
-    args.push('--workspace', ctx.workspaceId);
+    const ws = workspace || ctx.workspaceId;
+    if (!ws) return null;
+    args.push('--workspace', ws);
   }
   if (where === 'popup') {
     if (pane?.width) args.push('--width', pane.width);
@@ -125,6 +131,52 @@ export function paneOpenArgs(ctx, entrypoint, { placement = null, env = {}, focu
   args.push(focus ? '--focus' : '--no-focus');
   return args;
 }
+
+/**
+ * The pane an `herdr plugin pane open` answer names: {pane_id, tab_id, terminal_id, workspace_id}, or null when the answer
+ * does not say (Herdr 0.9.5 answers {result: {plugin_pane: {pane: {...}}, type: 'plugin_pane_opened'}}).
+ */
+export function openedPane(out) {
+  try {
+    const p = JSON.parse(out)?.result?.plugin_pane?.pane;
+    if (!p || typeof p.pane_id !== 'string' || !p.pane_id) return null;
+    const s = (x) => (typeof x === 'string' && x ? x : null);
+    return { pane_id: p.pane_id, tab_id: s(p.tab_id), terminal_id: s(p.terminal_id), workspace_id: s(p.workspace_id) };
+  } catch {
+    return null;
+  }
+}
+
+/** The message in a failed Herdr call: its JSON error ({error: {code, message}}, printed on stderr), else its text. */
+export function herdrError(r) {
+  const text = String(r?.err || r?.out || '').trim();
+  try {
+    const e = JSON.parse(text)?.error;
+    if (e?.message) return e.code ? `${e.message} (${e.code})` : String(e.message);
+  } catch {}
+  return text || 'no answer from herdr';
+}
+
+/** The panes of a workspace: `herdr pane list --workspace <id>`. */
+export const paneListArgs = (workspaceId) => ['pane', 'list', '--workspace', workspaceId];
+/** The panes an `herdr pane list` answer holds, [] when it does not say. */
+export function panesFrom(out) {
+  try {
+    const l = JSON.parse(out)?.result?.panes;
+    return Array.isArray(l) ? l.filter((p) => p && typeof p.pane_id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+/**
+ * Give a plugin pane the keys, and bring a tab into view. Both are needed: seen on Herdr 0.9.5 with a client attached,
+ * `plugin pane focus` makes the pane's tab the active one on the server but the client keeps drawing the tab it had, while
+ * `tab focus` makes the client draw it.
+ */
+export const focusPaneArgs = (paneId) => ['plugin', 'pane', 'focus', paneId];
+export const focusTabArgs = (tabId) => ['tab', 'focus', tabId];
+/** Close a plugin pane (a tab's only pane closes the tab with it). */
+export const closePaneArgs = (paneId) => ['plugin', 'pane', 'close', paneId];
 
 /** Open one of this plugin's panes. {ok, out, err}. */
 export async function openPane(ctx, entrypoint, opts = {}, { call = herdr } = {}) {

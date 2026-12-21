@@ -40,6 +40,12 @@ title = "Dispatcher"
 placement = "split"
 command = ["node", "bin/enforcer", "herdr", "pane", "dispatch"]
 
+[[panes]]
+id = "workers"
+title = "Workers"
+placement = "split"
+command = ["node", "bin/enforcer", "herdr", "pane", "workers"]
+
 [[actions]]
 id = "open-plan"
 title = "Graph Watch: open the plan"
@@ -69,6 +75,12 @@ id = "dispatch"
 title = "Graph Watch: run the dispatcher here"
 contexts = ["workspace"]
 command = ["node", "bin/enforcer", "herdr", "action", "dispatch"]
+
+[[actions]]
+id = "open-layout"
+title = "Graph Watch: open the plan, dispatcher and log together"
+contexts = ["workspace"]
+command = ["node", "bin/enforcer", "herdr", "action", "open-layout"]
 
 [[actions]]
 id = "status"

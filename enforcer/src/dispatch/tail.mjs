@@ -1,10 +1,12 @@
-// `enforcer dispatch tail [<graph>] [--node <key>] [--workers] [--no-follow] [--lines N] [--color]`: follow what a
+// `enforcer dispatch tail [<graph>] [--node <key>] [--workers|--workers-only] [--no-follow] [--lines N] [--color]`: follow what a
 // dispatcher and its workers write, as plain lines, in a terminal or a Herdr pane (plan WP1.1, finding F17).
 //
 //   <graph>        the dispatcher's readable log, <state>/dispatcher.log
 //   --node <key>   that step's current attempt, <state>/logs/<key>[.e<epoch>].<attempt>.jsonl, as plain lines: what the
 //                  worker said, one line for each tool call, and its errors. When the next attempt starts, it moves on.
 //   --workers      the dispatcher's log and every running worker in one stream; a worker's lines start with `[<key>] `
+//   --workers-only the running workers' lines alone, not the dispatcher's own log: for a pane beside one that already shows
+//                  the dispatcher (the Herdr layout, src/herdr/layout.mjs), where both would print it twice
 //
 // Every line goes through the redaction a worker's stream gets when the worker exits (logs.mjs redactText: the literal keys
 // the process knows, then the patterns of src/graph/redact.mjs) BEFORE it is printed. A live stream is not redacted on
@@ -498,7 +500,7 @@ const sleep = (ms, signal) =>
  * Follow a state directory's logs. `out` gets the lines (each ending in a newline), `err` the notes about the tail itself.
  * It runs until `signal` aborts; with `follow: false` it shows what is there and returns. Returns 0, or 1 when nothing it
  * was asked for exists (only with `follow: false`: following waits for it).
- * @param {{ state: string, graph?: string, node?: string|null, workers?: boolean, follow?: boolean, lines?: number, color?: boolean,
+ * @param {{ state: string, graph?: string, node?: string|null, workers?: boolean, workersOnly?: boolean, follow?: boolean, lines?: number, color?: boolean,
  *   pollMs?: number, secrets?: string[], env?: Record<string, string|undefined>, out: (s: string) => void, err?: (s: string) => void,
  *   signal?: AbortSignal, isAlive?: (pid: any) => boolean }} o
  */
@@ -507,6 +509,7 @@ export async function tail({
   graph = '',
   node = null,
   workers = false,
+  workersOnly = false,
   follow = true,
   lines = DEFAULT_LINES,
   color = false,
@@ -519,6 +522,7 @@ export async function tail({
   isAlive = pidAlive,
 }) {
   const logs = join(state, 'logs');
+  if (workersOnly) workers = true;
   // the literal secrets this tail knows: the ones it was given, and the route tokens its environment holds (learned as workers start)
   const secrets = [...given];
   const paint = (code, s) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -572,7 +576,11 @@ export async function tail({
     if ((pid !== null) !== up) {
       if (up === null) {
         if (pid === null)
-          note(`no dispatcher is running for ${graph}; ${follow ? 'showing what is logged, and following in case one starts' : 'showing what is logged'}`);
+          note(
+            workersOnly
+              ? `no dispatcher is running for ${graph}, so no workers; ${follow ? 'waiting in case one starts' : 'nothing to show'}`
+              : `no dispatcher is running for ${graph}; ${follow ? 'showing what is logged, and following in case one starts' : 'showing what is logged'}`,
+          );
       } else later.push(pid === null ? 'dispatcher stopped' : `dispatcher started (pid ${pid})`);
       up = pid !== null;
     }
@@ -584,7 +592,7 @@ export async function tail({
     // which sources, and the file each one reads now
     /** @type {{ id: string, label: string, path: string|null, key?: string }[]} */
     const want = [];
-    if (!node) want.push({ id: 'dispatcher', label: '', path: join(state, 'dispatcher.log') });
+    if (!node && !workersOnly) want.push({ id: 'dispatcher', label: '', path: join(state, 'dispatcher.log') });
     if (node) want.push({ id: `w:${node}`, label: '', key: node, path: currentLog(logs, node) });
     if (workers && pid !== null) for (const key of runningWorkers(state, isAlive)) want.push({ id: `w:${key}`, label: key, key, path: currentLog(logs, key) });
     for (const [id, src] of sources)
@@ -647,12 +655,13 @@ export async function tail({
 
 // ---- the command
 
-export const TAIL_HELP = `usage: enforcer dispatch tail [<graph>] [--node <key>] [--workers] [--lines N] [--no-follow] [--color] [--lite]
+export const TAIL_HELP = `usage: enforcer dispatch tail [<graph>] [--node <key>] [--workers|--workers-only] [--lines N] [--no-follow] [--color] [--lite]
   follow what the dispatcher for a graph (named, or the one GRAPH_ID or .enforcer/graph.json names) and its workers write, as plain lines
   <graph>        the dispatcher's readable log (dispatcher.log in its state directory: see enforcer where)
   --node <key>   that step's current attempt, as what the worker said, one line for each tool call (> Bash: git status) and each
                  error (! Bash failed: ...); when the step's next attempt starts it moves on to it
   --workers      the dispatcher's log and every running worker, each worker's lines starting with [<step>]
+  --workers-only the running workers alone, without the dispatcher's log (for a pane beside the one that shows the dispatcher)
   --lines N      first show the last N lines of each (default ${DEFAULT_LINES}; 0 shows only what comes next)
   --no-follow    show that and exit (exit 1 when there is no log), for a script
   --color        colour the step names and errors (never otherwise)
@@ -660,9 +669,9 @@ export const TAIL_HELP = `usage: enforcer dispatch tail [<graph>] [--node <key>]
 every line is redacted before it is shown (keys, tokens and private keys); Ctrl-C ends it, and so does the terminal going away
 `;
 
-/** @returns {{ graph: string|null, node: string|null, workers: boolean, follow: boolean, lines: number, color: boolean, help: boolean, pollMs?: number }|{ error: string }} */
+/** @returns {{ graph: string|null, node: string|null, workers: boolean, workersOnly: boolean, follow: boolean, lines: number, color: boolean, help: boolean, pollMs?: number }|{ error: string }} */
 export function parseTailArgs(argv) {
-  const o = { graph: null, node: null, workers: false, follow: true, lines: DEFAULT_LINES, color: false, help: false, pollMs: undefined };
+  const o = { graph: null, node: null, workers: false, workersOnly: false, follow: true, lines: DEFAULT_LINES, color: false, help: false, pollMs: undefined };
   const VALUE = ['--node', '--lines', '-n', '--poll-ms'];
   for (let i = 0; i < argv.length; i++) {
     let a = argv[i];
@@ -675,6 +684,7 @@ export function parseTailArgs(argv) {
     }
     if (a === '--help' || a === '-h') o.help = true;
     else if (a === '--workers') o.workers = true;
+    else if (a === '--workers-only') o.workers = o.workersOnly = true;
     else if (a === '--no-follow') o.follow = false;
     else if (a === '--follow' || a === '-f') o.follow = true;
     else if (a === '--color') o.color = true;
@@ -718,7 +728,7 @@ export async function main(argv, env = process.env, { graph: resolved = null, st
     return 2;
   }
   if (o.node !== null && o.workers) {
-    stderr.write('enforcer dispatch tail: --node follows one step, --workers every running one: pick one\n');
+    stderr.write('enforcer dispatch tail: --node follows one step, --workers and --workers-only every running one: pick one\n');
     return 2;
   }
   // the keys this process holds are the ones a stream may echo: the server's (or the Lite app's token --lite read), the agent's
@@ -755,6 +765,7 @@ export async function main(argv, env = process.env, { graph: resolved = null, st
       graph,
       node: o.node,
       workers: o.workers,
+      workersOnly: o.workersOnly,
       follow: o.follow,
       lines: o.lines,
       color: o.color,

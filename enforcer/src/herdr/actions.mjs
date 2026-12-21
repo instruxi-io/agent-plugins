@@ -1,7 +1,8 @@
 // The plugin's actions (`enforcer herdr action <name>`, plan WP1.2): one per pane, which opens it with the flags its
 // placement takes (herdr.mjs paneOpenArgs: split and zoomed --target-pane, the pane the action ran from or the context's
 // focused pane; tab --workspace; overlay and popup neither; never --cwd), and `status`, one Herdr notification with the
-// plan's counts, and `stop` and `stop-now` for the plan's dispatcher. An action has no pane of its own and its output goes to Herdr's plugin log, so it prints one line and
+// plan's counts, `stop` and `stop-now` for the plan's dispatcher, and `open-layout`, which opens the plan, the dispatcher and
+// the worker log together (layout.mjs). An action has no pane of its own and its output goes to Herdr's plugin log, so it prints one line and
 // exits. The pane it opens finds the graph itself (resolve.mjs).
 import { BASE_URL_VAR } from '../config.mjs';
 import { herdr, notifyArgs, openPane, shownFrom } from './herdr.mjs';
@@ -98,6 +99,13 @@ export async function stopAction(ctx, { now = false, env = process.env, out = (s
 export async function actionMain(name, ctx, { env = process.env, out = (s) => process.stdout.write(s), call = herdr } = {}) {
   if (name === 'status') return statusAction(ctx, { env, out, call });
   if (name === 'stop' || name === 'stop-now') return stopAction(ctx, { now: name === 'stop-now', env, out });
+  if (name === 'open-layout') {
+    if (!ctx.inHerdr) {
+      out(`${name} opens Herdr panes: run it from Herdr (HERDR_ENV=1 and HERDR_BIN_PATH are not set here)\n`);
+      return 2;
+    }
+    return (await import('./layout.mjs')).layoutAction(ctx, { env, out, call });
+  }
   const pane = paneForAction(name);
   if (!pane) {
     out(`unknown action ${name}; the actions are: ${ACTIONS.map((a) => a.id).join(', ')}\n`);

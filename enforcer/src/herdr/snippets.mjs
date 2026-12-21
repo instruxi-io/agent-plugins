@@ -4,7 +4,7 @@
 // Keys. Herdr runs an installed plugin's action from a `[[keys.command]]` of type plugin_action, whose `command` is the
 // qualified action id (<plugin id>.<action id>). The keys are `prefix+alt+<letter>`: none of Herdr's default keys uses
 // alt (its docs' own example for a custom command is prefix+alt+g), and each letter is the action's initial
-// (p plan, n needs you, l log, g pick a graph, s status). Alt reaches Herdr only when the terminal sends it as Escape plus
+// (p plan, n needs you, l log, o the whole layout, g pick a graph, s status, d dispatcher, x stop, k stop now). Alt reaches Herdr only when the terminal sends it as Escape plus
 // the letter, which is why the print says to change them freely.
 //
 // Sidebar. A sidebar row shows a `$token` only when the person's config lists it ([ui.sidebar.agents].rows and
@@ -21,6 +21,7 @@ export const ACTION_KEYS = {
   'open-plan': 'prefix+alt+p',
   'open-needs-you': 'prefix+alt+n',
   'open-log': 'prefix+alt+l',
+  'open-layout': 'prefix+alt+o',
   pick: 'prefix+alt+g',
   status: 'prefix+alt+s',
   dispatch: 'prefix+alt+d',
@@ -32,6 +33,7 @@ const DESCRIPTIONS = {
   'open-plan': 'Graph Watch: plan',
   'open-needs-you': 'Graph Watch: needs you',
   'open-log': 'Graph Watch: log',
+  'open-layout': 'Graph Watch: plan, dispatcher and log',
   pick: 'Graph Watch: pick a plan',
   status: 'Graph Watch: status',
   dispatch: 'Graph Watch: run the dispatcher',
