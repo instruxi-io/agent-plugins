@@ -2,7 +2,8 @@
 // npm run sync:spec — fetch each source at the ref pinned in spec.lock.json,
 // convert Swagger 2 to OpenAPI 3 (convert.mjs), write spec/<name>.json and
 // refresh the lock's sha256. The ref does not move unless asked:
-//   --bump   re-pin every source to its default branch head, then sync
+//   --bump   re-pin every source to its default branch head, then sync (a source with "pinned": true is kept at its
+//            ref by hand and left alone: move its ref in the lock, then run this without --bump)
 // Sources are read with `git show <ref>:<path>` from a sibling checkout
 // (../<repo>, or $SPEC_REPOS_DIR/<repo>), falling back to `gh api`.
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -44,6 +45,10 @@ function fetchAt(repo, ref, path) {
 
 mkdirSync(resolve(here, 'spec'), { recursive: true });
 for (const [name, src] of Object.entries(lock.sources)) {
+  if (bump && src.pinned) {
+    console.log(`sync-spec: ${name} kept at ${src.ref.slice(0, 10)} (pinned by hand)`);
+    continue;
+  }
   if (bump) src.ref = headOf(src.repo);
   const raw = fetchAt(src.repo, src.ref, src.path);
   const json = JSON.parse(raw);

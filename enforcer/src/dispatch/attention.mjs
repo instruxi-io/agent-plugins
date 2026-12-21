@@ -35,6 +35,8 @@ export const REVIEW_ACTIONS = {
   landing_blocked: ['retry'],
   a2a_input_required: ['reply', 'fail'],
   node_over_cap: ['continue', 'split'],
+  // Graph Watch Lite's own (the hosted service has no graph budget): an epoch that used more tokens than the graph's token_budget
+  graph_over_budget: ['continue', 'dismiss'],
 };
 
 /** A review row's own actions; else its kind's; else null (the answer line falls back to DEFAULT_REVIEW_ACTIONS). */
@@ -142,10 +144,13 @@ export function heldGateItem({ node: n, decision }) {
 }
 
 /**
- * Everything that needs a person right now: open review items, plus gate nodes that are active (or ready) with every
- * prerequisite done. `readyIds` (the frontier's ids and keys) also marks a gate decidable when the node carries no
- * prerequisite list; null means the frontier could not be read, and such a gate is offered. Held gates (heldGates)
- * are added by the caller, which can read runs: attentionItems puts the whole list together.
+ * Everything that needs a person right now: open review items, plus the gates that can be decided now. When the
+ * frontier was read, `readyIds` (its ids and keys) says which: every open gate on it, whatever its status. Graph Watch
+ * Lite decides a gate in pending, ready, active, blocked, failed or needs_review once its prerequisites are finished
+ * (enforcer-dag CheckGate), and a gate with every prerequisite met is on its frontier in any of them. Without the
+ * frontier (`readyIds` null) a gate is offered when its own status is active or ready and every prerequisite it lists
+ * is done. Held gates (heldGates) are added by the caller, which can read runs: attentionItems puts the whole list
+ * together.
  * @returns {AttentionItem[]}
  */
 export function needsYou(nodes, reviewItems = [], readyIds = new Set()) {
@@ -163,16 +168,20 @@ export function needsYou(nodes, reviewItems = [], readyIds = new Set()) {
       item: r.local ? null : String(r.id ?? ref),
       why: one(r.reason || r.title || r.kind || r.state || 'a verdict needs a person'),
       actions: reviewActions(r),
-      ...(r.kind === 'node_over_cap' ? { cap: capFlag(r) } : {}),
+      ...(raiseFlag(r) ? { cap: raiseFlag(r) } : {}),
       ...(r.local ? { local: true } : {}),
     });
   }
-  // `readyIds` null = the frontier could not be read: a gate with no prerequisite list is offered, as before
-  const onFrontier = (n) => (readyIds === null ? true : [n.id, n.key].some((x) => x != null && readyIds.has(x)));
-  for (const n of nodes) {
-    if (n.type !== 'gate' || !['active', 'ready'].includes(n.status)) continue;
+  const onFrontier = (n) => [n.id, n.key].some((x) => x != null && readyIds.has(x));
+  // `readyIds` null = the frontier could not be read: the gate's own status and prerequisite list decide
+  const decidableAlone = (n) => {
+    if (!['active', 'ready'].includes(n.status)) return false;
     const deps = n.depends_on || n.prerequisites || n.requires;
-    const decidable = Array.isArray(deps) ? deps.every((d) => (byId.get(d?.id ?? d?.key ?? d) || {}).status === 'done') : onFrontier(n);
+    return Array.isArray(deps) ? deps.every((d) => (byId.get(d?.id ?? d?.key ?? d) || {}).status === 'done') : true;
+  };
+  for (const n of nodes) {
+    if (n.type !== 'gate' || ['done', 'cancelled'].includes(n.status)) continue;
+    const decidable = readyIds === null ? decidableAlone(n) : onFrontier(n);
     if (decidable)
       out.push({
         kind: 'gate',
@@ -196,6 +205,18 @@ export function capFlag(row) {
   if (/max_turns/.test(text)) return '--max-turns <n>';
   const caps = row?.over_cap?.caps;
   return caps?.max_usd != null && caps?.max_turns == null ? '--max-usd <usd>' : '--max-turns <n>';
+}
+
+/**
+ * The flag `continue` needs on a review row, or null when it needs none: the cap flag on an over-cap step (capFlag), and
+ * on an epoch over the graph's token budget (graph_over_budget, Graph Watch Lite's) the raised budget, which Lite
+ * refuses `continue` without ("needs a token_budget above the tokens this epoch has used"). The flag is the one
+ * Graph Watch plan WP0.5 adds to graphwatch's `resolve`.
+ */
+export function raiseFlag(row) {
+  if (row?.kind === 'node_over_cap') return capFlag(row);
+  if (row?.kind === 'graph_over_budget') return '--token-budget <n>';
+  return null;
 }
 
 /**
@@ -229,10 +250,15 @@ export function reviewRowsFromNodes(nodes) {
 export async function attentionItems(nodes, { review = [], frontier = null, runsOf = null } = {}) {
   const ready = frontier ? new Set(frontier.flatMap((n) => [n?.id, n?.node_id, n?.key].filter((x) => x != null))) : null;
   const held = Array.isArray(frontier?.held) ? frontier.held : null;
-  const items = [...needsYou(nodes, review, ready), ...(await heldGates(nodes, { held, runsOf })).map(heldGateItem)];
+  const heldItems = (await heldGates(nodes, { held, runsOf })).map(heldGateItem);
+  // a gate held by its decision is listed once, as held, even when the frontier also holds it
+  const heldRefs = new Set(heldItems.map((i) => i.ref));
+  const items = [...needsYou(nodes, review, ready).filter((i) => !(i.kind === 'gate' && heldRefs.has(i.ref))), ...heldItems];
   const refs = new Set(items.map((i) => i.ref));
+  // a held entry may name its step by id alone: its key is the step's ref in the list
+  const keyOf = new Map(nodes.filter((n) => n?.id != null && n.key != null).map((n) => [n.id, String(n.key)]));
   for (const h of held || []) {
-    const ref = String(h?.key ?? h?.node_id ?? '');
+    const ref = String(h?.key ?? keyOf.get(h?.node_id) ?? h?.node_id ?? '');
     if (!ref || h?.why === HELD_BY_DECISION || refs.has(ref)) continue;
     refs.add(ref);
     items.push({ kind: 'held', id: `held:${ref}:${h.why ?? ''}`, ref, why: `held for a person (${h.why || 'unknown'})` });
@@ -259,9 +285,9 @@ export function itemActions(item) {
 
 /**
  * The command a person runs to answer an item, ready to paste after `!` in Claude Code, with itemActions as `a|b`
- * (pick one). `continue` on an over-cap step is refused without a raised cap, so it prints with the flag that raises it:
- * `continue --max-turns <n>|split` is either `continue --max-turns <n>` or `split`. Something else a person holds, and
- * a review item worked out from a status (no item id), is found in the inbox.
+ * (pick one). `continue` on an over-cap step or an over-budget graph is refused without a raised limit, so it prints
+ * with the flag that raises it: `continue --max-turns <n>|split` is either `continue --max-turns <n>` or `split`.
+ * Something else a person holds, and a review item worked out from a status (no item id), is found in the inbox.
  */
 export function answerCommand(item, graph = '<graph>', gw = 'graphwatch') {
   if (item.kind === 'gate') return `${gw} decide ${graph} ${item.ref} ${itemActions(item).join('|')} --note "<why>"`;

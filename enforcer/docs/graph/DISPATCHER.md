@@ -197,9 +197,12 @@ and, for each ready node, up to `--workers` at once:
 the two cannot disagree. It is, in this order:
 
 1. every open review row, answered with the actions the row lists (a row that lists none takes its kind's, from
-   `REVIEW_ACTIONS`, which a test compares with the hosted spec's review kinds and resolve actions);
-2. every gate on the server's frontier, answered with `decide` and the gate's options (the frontier's own rows decide;
-   with no readable frontier, a gate's prerequisite list does, and a gate with neither is offered);
+   `REVIEW_ACTIONS`, which a test compares, kind by kind and action by action, with the shared `review_kind` set
+   (enforcer-dag `spec/statuses.json`, pinned in `lib/api/spec.lock.json` as `dag`) and with the hosted spec);
+2. every gate on the server's frontier, whatever its status (Graph Watch Lite decides a gate that is pending, ready,
+   active, blocked, failed or in needs_review once its prerequisites are finished, and such a gate is on its frontier),
+   answered with `decide` and the gate's options; with no readable frontier, a gate that is `active` or `ready` and
+   whose prerequisite list is done is offered;
 3. every `held` entry whose reason is `gate_held`: a gate whose decision held it, answered by deciding again;
 4. any other `held` entry that no row above covers: held for a person, with no action here (look in the app, or in
    `graphwatch inbox`).
@@ -223,6 +226,11 @@ graphwatch resolve <graph> <item> continue --max-turns <n>|split --note "<why>"
 `a|b` means pick one: `continue --max-turns <n>` (or `--max-usd <usd>` when the row says the dollar cap fired) or
 `split`. `--max-turns` and `--max-usd` come to `graphwatch resolve` with Graph Watch plan work package WP0.5; until the
 installed `graphwatch` has them, answer an over-cap step in the app.
+
+**An epoch over the graph's token budget** (`graph_over_budget`, Graph Watch Lite's own; the hosted service has none) is
+answered the same way: Lite refuses `continue` without a `token_budget` above the tokens the epoch has used, so the
+command is `graphwatch resolve <graph> <item> continue --token-budget <n>|dismiss --note "<why>"`. `dismiss` leaves the
+budget, and no agent claims until a person raises it or resets the graph. `--token-budget` is part of WP0.5 as well.
 
 **`enforcer dispatch status <graph> --json`** prints the same figures as one JSON object (without a graph, an array of
 the running dispatchers: `{graph, server, pid}`):

@@ -1,0 +1,701 @@
+{
+  "_readme": "The closed sets of values the graph_ tools and the REST routes take and answer with. Each value has a profile: core (every implementation) or enterprise (only the enterprise server). A value may also have meaning (plain words) and only (\"lite\": a core value only Graph Watch Lite uses, which the enterprise server does not have). Each review_kind lists the actions that resolve it, in the order the enterprise server checks them, each with when it is valid now. The enterprise server answers an override with the kind validation_decided, which is not a queue kind and so not a review_kind. A work_state is not set on an archived node.",
+  "sets": {
+    "node_status": [
+      {
+        "value": "pending",
+        "profile": "core"
+      },
+      {
+        "value": "ready",
+        "profile": "core"
+      },
+      {
+        "value": "active",
+        "profile": "core"
+      },
+      {
+        "value": "blocked",
+        "profile": "core"
+      },
+      {
+        "value": "running",
+        "profile": "core"
+      },
+      {
+        "value": "verifying",
+        "profile": "core"
+      },
+      {
+        "value": "needs_review",
+        "profile": "core"
+      },
+      {
+        "value": "failed",
+        "profile": "core"
+      },
+      {
+        "value": "done",
+        "profile": "core"
+      },
+      {
+        "value": "cancelled",
+        "profile": "core"
+      }
+    ],
+    "report_status": [
+      {
+        "value": "succeeded",
+        "profile": "core"
+      },
+      {
+        "value": "failed",
+        "profile": "core"
+      },
+      {
+        "value": "cancelled",
+        "profile": "core"
+      }
+    ],
+    "heartbeat_state": [
+      {
+        "value": "ok",
+        "profile": "core"
+      },
+      {
+        "value": "cancel_requested",
+        "profile": "core"
+      },
+      {
+        "value": "reclaimed",
+        "profile": "core"
+      },
+      {
+        "value": "finished",
+        "profile": "core"
+      }
+    ],
+    "next_work_state": [
+      {
+        "value": "claimed",
+        "profile": "core"
+      },
+      {
+        "value": "wait",
+        "profile": "core"
+      },
+      {
+        "value": "complete",
+        "profile": "core"
+      },
+      {
+        "value": "idle",
+        "profile": "core"
+      },
+      {
+        "value": "not_runnable",
+        "profile": "core"
+      },
+      {
+        "value": "assigned_elsewhere",
+        "profile": "enterprise"
+      },
+      {
+        "value": "node_reserved",
+        "profile": "enterprise"
+      }
+    ],
+    "verification_state": [
+      {
+        "value": "verified",
+        "profile": "core"
+      },
+      {
+        "value": "rejected",
+        "profile": "core"
+      },
+      {
+        "value": "unverified",
+        "profile": "core"
+      },
+      {
+        "value": "unsupported",
+        "profile": "core"
+      },
+      {
+        "value": "skipped",
+        "profile": "core"
+      },
+      {
+        "value": "pending",
+        "profile": "enterprise"
+      },
+      {
+        "value": "absent",
+        "profile": "enterprise"
+      }
+    ],
+    "observation_kind": [
+      {
+        "value": "finding",
+        "profile": "core"
+      },
+      {
+        "value": "decision",
+        "profile": "core"
+      },
+      {
+        "value": "summary",
+        "profile": "core"
+      },
+      {
+        "value": "brief",
+        "profile": "core"
+      }
+    ],
+    "observation_scope": [
+      {
+        "value": "node",
+        "profile": "core"
+      },
+      {
+        "value": "graph",
+        "profile": "core"
+      }
+    ],
+    "review_action": [
+      {
+        "value": "keep",
+        "profile": "core"
+      },
+      {
+        "value": "merge",
+        "profile": "core"
+      },
+      {
+        "value": "discard",
+        "profile": "core"
+      },
+      {
+        "value": "keep_a",
+        "profile": "core"
+      },
+      {
+        "value": "keep_b",
+        "profile": "core"
+      },
+      {
+        "value": "keep_both",
+        "profile": "core"
+      },
+      {
+        "value": "accept",
+        "profile": "core"
+      },
+      {
+        "value": "approve",
+        "profile": "core"
+      },
+      {
+        "value": "reject",
+        "profile": "core"
+      },
+      {
+        "value": "retry",
+        "profile": "core"
+      },
+      {
+        "value": "rejudge",
+        "profile": "core"
+      },
+      {
+        "value": "dismiss",
+        "profile": "core"
+      },
+      {
+        "value": "continue",
+        "profile": "core"
+      },
+      {
+        "value": "split",
+        "profile": "core"
+      },
+      {
+        "value": "reply",
+        "profile": "enterprise"
+      },
+      {
+        "value": "fail",
+        "profile": "enterprise"
+      },
+      {
+        "value": "override",
+        "profile": "enterprise"
+      }
+    ],
+    "review_kind": [
+      {
+        "value": "observation_review",
+        "profile": "core",
+        "meaning": "An observation that may repeat another one.",
+        "actions": [
+          {
+            "action": "keep",
+            "when": "While the item is open. The observation stays and is no longer marked as a possible repeat."
+          },
+          {
+            "action": "merge",
+            "when": "While the item is open. into, when given, must be another live observation on the same node; without it the suspected original is used."
+          },
+          {
+            "action": "discard",
+            "when": "While the item is open."
+          }
+        ]
+      },
+      {
+        "value": "contradiction",
+        "profile": "core",
+        "meaning": "Two observations on one node that disagree: a is the older, b the newer.",
+        "actions": [
+          {
+            "action": "keep_a",
+            "when": "While the item is open."
+          },
+          {
+            "action": "keep_b",
+            "when": "While the item is open."
+          },
+          {
+            "action": "keep_both",
+            "when": "While the item is open."
+          }
+        ]
+      },
+      {
+        "value": "verdict_rejected",
+        "profile": "core",
+        "meaning": "A finished run the judge rejected.",
+        "actions": [
+          {
+            "action": "accept",
+            "when": "While the item is open. The rejection stands and the node does not move."
+          },
+          {
+            "action": "rejudge",
+            "when": "While the run is its node's latest attempt."
+          },
+          {
+            "action": "approve",
+            "when": "While the run is its node's latest attempt. The work counts as verified, and a failed or needs_review node, or one held in verifying, moves to done."
+          },
+          {
+            "action": "reject",
+            "when": "While the run is its node's latest attempt. The person agrees with the judge: a done node fails again, or goes to needs_review at its rejection limit."
+          }
+        ]
+      },
+      {
+        "value": "verdict_unverified",
+        "profile": "core",
+        "meaning": "A finished run the judge did not decide.",
+        "actions": [
+          {
+            "action": "accept",
+            "when": "While the run does not hold its node in verifying. An earlier accept on a run that still holds its node is not final."
+          },
+          {
+            "action": "rejudge",
+            "when": "While the run is its node's latest attempt."
+          },
+          {
+            "action": "approve",
+            "when": "While the run holds its node in verifying: the node is verifying and this run is its latest attempt."
+          },
+          {
+            "action": "reject",
+            "when": "While the run holds its node in verifying: the node is verifying and this run is its latest attempt."
+          }
+        ]
+      },
+      {
+        "value": "verdict_pending",
+        "profile": "core",
+        "meaning": "A verdict that waits for a person: the judge escalated it, or it is verified under a policy that needs a person.",
+        "actions": [
+          {
+            "action": "approve",
+            "when": "While the item is open."
+          },
+          {
+            "action": "reject",
+            "when": "While the item is open."
+          }
+        ]
+      },
+      {
+        "value": "low_confidence_rejection",
+        "profile": "core",
+        "meaning": "A rejection the judge was not sure of. The node stays verifying until a person answers.",
+        "actions": [
+          {
+            "action": "approve",
+            "when": "While the item is open. The node moves to done."
+          },
+          {
+            "action": "reject",
+            "when": "While the item is open. The node moves to failed and the rejection counts toward its limit; at the limit it moves to needs_review instead."
+          },
+          {
+            "action": "rejudge",
+            "when": "While the run is its node's latest attempt."
+          }
+        ]
+      },
+      {
+        "value": "output_uncertain",
+        "profile": "core",
+        "meaning": "A declared output the judge found in the evidence but could not pin to one value.",
+        "actions": [
+          {
+            "action": "dismiss",
+            "when": "While the item is open. The output stays without a value."
+          }
+        ]
+      },
+      {
+        "value": "route_undecided",
+        "profile": "enterprise",
+        "meaning": "The node's current attempt has no route and waits for a person to pick a profile.",
+        "actions": [
+          {
+            "action": "approve",
+            "when": "While the item is open. Needs profile_id: an enabled profile the graph can see, that no rejected run of this epoch excludes."
+          },
+          {
+            "action": "reject",
+            "when": "While the item is open. The node stays claimable, without a route."
+          }
+        ]
+      },
+      {
+        "value": "rejections_exhausted",
+        "profile": "core",
+        "meaning": "A node in needs_review after too many rejections or failed reports.",
+        "actions": [
+          {
+            "action": "retry",
+            "when": "While the node is still in needs_review in the item's epoch."
+          },
+          {
+            "action": "approve",
+            "when": "While the node is still in needs_review in the item's epoch and its latest attempt succeeded in that epoch; otherwise retry."
+          }
+        ]
+      },
+      {
+        "value": "landing_blocked",
+        "profile": "core",
+        "meaning": "A node in needs_review because its finished work could not be merged.",
+        "actions": [
+          {
+            "action": "retry",
+            "when": "While the node is still in needs_review in the item's epoch."
+          }
+        ]
+      },
+      {
+        "value": "a2a_input_required",
+        "profile": "enterprise",
+        "meaning": "A remote agent the run waits on asked for input or a sign-in.",
+        "actions": [
+          {
+            "action": "reply",
+            "when": "While the item is open. Needs text of 1 to 8000 characters."
+          },
+          {
+            "action": "fail",
+            "when": "While the item is open. The run fails and the remote task is cancelled."
+          }
+        ]
+      },
+      {
+        "value": "node_over_cap",
+        "profile": "core",
+        "meaning": "A run whose usage passed the caps in force for its node.",
+        "actions": [
+          {
+            "action": "continue",
+            "when": "While the item is open, whether the run still runs or not. Needs a raised cap: max_turns of at least 1, max_usd above 0, or both."
+          },
+          {
+            "action": "split",
+            "when": "While the item is open. A running run is stopped and its node waits in needs_review; for a run that already ended the answer is only recorded."
+          }
+        ]
+      },
+      {
+        "value": "graph_over_budget",
+        "profile": "core",
+        "only": "lite",
+        "meaning": "An epoch whose runs used more tokens than the graph's budget. No agent claims until a person answers.",
+        "actions": [
+          {
+            "action": "continue",
+            "when": "While the epoch is over the budget the graph has now. Needs a token_budget above the tokens the epoch has used."
+          },
+          {
+            "action": "dismiss",
+            "when": "While the epoch is over the budget the graph has now. The budget stays, and no agent claims until a person raises it or resets the graph."
+          }
+        ]
+      }
+    ],
+    "work_state": [
+      {
+        "value": "looking_for_work",
+        "profile": "core",
+        "meaning": "On the frontier: claimable now with every prerequisite met, a running node whose lease lapsed included."
+      },
+      {
+        "value": "claimed",
+        "profile": "core",
+        "meaning": "Running under a lease that has not lapsed, or under none."
+      },
+      {
+        "value": "looking_for_validation",
+        "profile": "core",
+        "meaning": "Verifying: the judge's turn."
+      },
+      {
+        "value": "looking_for_arbitration",
+        "profile": "core",
+        "meaning": "A person's turn: verifying with a verdict that waits for a person, or needs_review."
+      },
+      {
+        "value": "not_yet_available",
+        "profile": "core",
+        "meaning": "Live but none of the above: waiting on prerequisites, a time gate, a decision or a hold."
+      },
+      {
+        "value": "finished",
+        "profile": "core",
+        "meaning": "Done or cancelled."
+      }
+    ],
+    "run_status": [
+      {
+        "value": "running",
+        "profile": "core"
+      },
+      {
+        "value": "succeeded",
+        "profile": "core"
+      },
+      {
+        "value": "failed",
+        "profile": "core"
+      },
+      {
+        "value": "cancelled",
+        "profile": "core"
+      },
+      {
+        "value": "abandoned",
+        "profile": "core"
+      }
+    ],
+    "held_why": [
+      {
+        "value": "needs_review",
+        "profile": "core"
+      },
+      {
+        "value": "gate_held",
+        "profile": "core"
+      },
+      {
+        "value": "over_cap",
+        "profile": "core"
+      }
+    ],
+    "reset_state": [
+      {
+        "value": "preview",
+        "profile": "core"
+      },
+      {
+        "value": "reset",
+        "profile": "core"
+      }
+    ],
+    "check_state": [
+      {
+        "value": "passed",
+        "profile": "core"
+      },
+      {
+        "value": "failed",
+        "profile": "core"
+      },
+      {
+        "value": "not_evaluated",
+        "profile": "core"
+      }
+    ],
+    "lifecycle": [
+      {
+        "value": "terminal",
+        "profile": "core"
+      },
+      {
+        "value": "open",
+        "profile": "core"
+      }
+    ],
+    "query_node_filter": [
+      {
+        "value": "status",
+        "profile": "core"
+      },
+      {
+        "value": "type",
+        "profile": "core"
+      },
+      {
+        "value": "key",
+        "profile": "core"
+      },
+      {
+        "value": "q",
+        "profile": "core"
+      },
+      {
+        "value": "epoch",
+        "profile": "core"
+      },
+      {
+        "value": "runner",
+        "profile": "core"
+      },
+      {
+        "value": "verdict",
+        "profile": "core"
+      },
+      {
+        "value": "waiting",
+        "profile": "core"
+      },
+      {
+        "value": "has_output",
+        "profile": "core"
+      },
+      {
+        "value": "from",
+        "profile": "core"
+      },
+      {
+        "value": "to",
+        "profile": "core"
+      },
+      {
+        "value": "time_field",
+        "profile": "core"
+      },
+      {
+        "value": "include_archived",
+        "profile": "core"
+      },
+      {
+        "value": "assignee",
+        "profile": "enterprise"
+      },
+      {
+        "value": "assignee_group",
+        "profile": "enterprise"
+      },
+      {
+        "value": "claimer",
+        "profile": "enterprise"
+      },
+      {
+        "value": "link_system",
+        "profile": "enterprise"
+      },
+      {
+        "value": "link_role",
+        "profile": "enterprise"
+      }
+    ],
+    "query_run_filter": [
+      {
+        "value": "node_id",
+        "profile": "core"
+      },
+      {
+        "value": "node_key",
+        "profile": "core"
+      },
+      {
+        "value": "node_type",
+        "profile": "core"
+      },
+      {
+        "value": "status",
+        "profile": "core"
+      },
+      {
+        "value": "runner",
+        "profile": "core"
+      },
+      {
+        "value": "epoch",
+        "profile": "core"
+      },
+      {
+        "value": "attempt",
+        "profile": "core"
+      },
+      {
+        "value": "verdict",
+        "profile": "core"
+      },
+      {
+        "value": "from",
+        "profile": "core"
+      },
+      {
+        "value": "to",
+        "profile": "core"
+      },
+      {
+        "value": "time_field",
+        "profile": "core"
+      },
+      {
+        "value": "min_duration_seconds",
+        "profile": "core"
+      },
+      {
+        "value": "max_duration_seconds",
+        "profile": "core"
+      },
+      {
+        "value": "has_evidence",
+        "profile": "core"
+      },
+      {
+        "value": "include_archived",
+        "profile": "core"
+      },
+      {
+        "value": "claimer",
+        "profile": "enterprise"
+      },
+      {
+        "value": "verdict_resolution",
+        "profile": "enterprise"
+      }
+    ]
+  }
+}

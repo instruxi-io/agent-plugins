@@ -12,6 +12,7 @@ import {
   itemActions,
   itemJson,
   needsYou,
+  raiseFlag,
   reviewActions,
   reviewRowsFromNodes,
 } from '../../src/dispatch/attention.mjs';
@@ -19,21 +20,66 @@ import {
 const spec = JSON.parse(readFileSync(new URL('../../lib/api/spec/graph.json', import.meta.url), 'utf8')).components.schemas;
 const hostedKinds = spec['internal_review.Item'].properties.kind.enum;
 const hostedActions = spec['internal_review.ResolveRequest'].properties.action.enum;
+// The shared closed sets (enforcer-dag spec/statuses.json, pinned in lib/api/spec.lock.json as `dag`): each review kind with its
+// profile, whether only Graph Watch Lite has it, and the actions that resolve it, in the order the enterprise server checks them.
+const shared = JSON.parse(readFileSync(new URL('../../lib/api/spec/statuses.json', import.meta.url), 'utf8')).sets;
+const sharedKinds = shared.review_kind;
+const sharedActions = shared.review_action.map((a) => a.value);
 
 // The table of what each review kind accepts is kept here by hand, for a queue row that lists no actions of its own (the
-// hosted service's). It is checked against the hosted service's own spec, which the plugin carries (lib/api/spec). The
-// shared set of review kinds with their actions (enforcer-dag spec/statuses.json `review_kind`, plan WP0.2 part a) is not
-// published yet; when it is, compare with it here as well.
-test('REVIEW_ACTIONS has exactly the review kinds the hosted spec lists', () => {
-  assert.deepEqual([...Object.keys(REVIEW_ACTIONS)].sort(), [...hostedKinds].sort());
+// hosted service's). It is checked against the shared review_kind set, kind by kind and action by action, and against the
+// hosted service's own spec, which the plugin carries too (lib/api/spec).
+test('REVIEW_ACTIONS has exactly the shared review kinds, each with the actions the shared set lists for it', () => {
+  assert.deepEqual([...Object.keys(REVIEW_ACTIONS)].sort(), sharedKinds.map((k) => k.value).sort());
+  for (const k of sharedKinds)
+    assert.deepEqual(
+      REVIEW_ACTIONS[k.value],
+      k.actions.map((a) => a.action),
+      `${k.value}: the actions the shared set lists`,
+    );
+  // every action it offers is a shared review action
+  for (const a of new Set(Object.values(REVIEW_ACTIONS).flat())) assert.ok(sharedActions.includes(a), `${a} is not a shared review_action`);
 });
 
-test('every action REVIEW_ACTIONS offers is one the resolve route accepts, and `override` is the only one it never offers', () => {
-  const offered = new Set(Object.values(REVIEW_ACTIONS).flat());
+test('a review kind only Graph Watch Lite has is in the table, and not in the hosted service', () => {
+  const liteOnly = sharedKinds.filter((k) => k.only === 'lite').map((k) => k.value);
+  assert.ok(liteOnly.includes('graph_over_budget'), 'the shared set has the over-budget kind');
+  for (const k of liteOnly) {
+    assert.ok(Object.hasOwn(REVIEW_ACTIONS, k), `${k} is answered with its own actions`);
+    assert.ok(!hostedKinds.includes(k), `${k} is Lite's only, so the hosted spec does not list it`);
+  }
+  // the kinds the hosted spec lists are the shared kinds that are not Lite's only
+  assert.deepEqual(
+    [...hostedKinds].sort(),
+    sharedKinds
+      .filter((k) => k.only !== 'lite')
+      .map((k) => k.value)
+      .sort(),
+  );
+});
+
+test('every action REVIEW_ACTIONS offers a hosted kind is one the resolve route accepts, and `override` is the only one it never offers', () => {
+  const offered = new Set(hostedKinds.flatMap((k) => REVIEW_ACTIONS[k]));
   for (const a of offered) assert.ok(hostedActions.includes(a), `${a} is not a resolve action in the hosted spec`);
   // override answers a validation run's own row (run:<id>), never one of the kinds above
   assert.deepEqual(hostedActions.filter((a) => !offered.has(a)).sort(), ['override']);
   for (const a of DEFAULT_REVIEW_ACTIONS) assert.ok(hostedActions.includes(a), `the fallback ${a} is a resolve action`);
+});
+
+test('an over-budget epoch can be answered: continue needs the raised budget, dismiss does not', () => {
+  assert.deepEqual(REVIEW_ACTIONS.graph_over_budget, ['continue', 'dismiss']);
+  // a row of this kind that lists no actions is answered with the kind's own, not the fallback the server refuses
+  const [i] = needsYou([], [{ id: 'graph_over_budget:g1:1', node_key: 'g1', kind: 'graph_over_budget', reason: 'epoch 1 used 90000 tokens of 50000' }]);
+  assert.deepEqual(itemActions(i), ['continue', 'dismiss']);
+  assert.equal(answerCommand(i, 'G'), 'graphwatch resolve G graph_over_budget:g1:1 continue --token-budget <n>|dismiss --note "<why>"');
+  assert.equal(itemJson(i, 'G').answer, answerCommand(i, 'G'));
+  assert.equal(itemJson(i, 'G').review_kind, 'graph_over_budget');
+  // the row's own list wins, and a list without continue prints no flag
+  const [only] = needsYou([], [{ id: 'graph_over_budget:g1:2', node_key: 'g1', kind: 'graph_over_budget', actions: ['dismiss'] }]);
+  assert.equal(answerCommand(only, 'G'), 'graphwatch resolve G graph_over_budget:g1:2 dismiss --note "<why>"');
+  assert.equal(raiseFlag({ kind: 'graph_over_budget' }), '--token-budget <n>');
+  assert.equal(raiseFlag({ kind: 'node_over_cap', reason: 'max_usd 1 exceeded' }), '--max-usd <usd>');
+  assert.equal(raiseFlag({ kind: 'rejections_exhausted' }), null);
 });
 
 test('an over-cap step can be answered: continue needs the raised cap, split does not', () => {
@@ -162,8 +208,71 @@ test('a frontier that could not be read offers a gate with no prerequisite list;
   assert.deepEqual((await attentionItems([{ ...gate, type: 'release' }], { frontier: [{ id: 'g1' }] })).items, []);
 });
 
+test('a gate on the frontier is offered whatever its status; without a frontier only an active or ready one is', async () => {
+  const gate = { id: 'g1', key: 'pg', type: 'gate', data: { options: ['go', 'stop'] } };
+  const onFrontier = Object.assign([{ id: 'g1', key: 'pg' }], { held: [] });
+  // Graph Watch Lite decides a gate in each of these once its prerequisites are finished, and puts it on its frontier
+  for (const status of ['pending', 'ready', 'active', 'blocked', 'failed', 'needs_review']) {
+    const { items } = await attentionItems([{ ...gate, status }], { frontier: onFrontier });
+    assert.deepEqual(
+      items.map((i) => [i.kind, i.ref, i.options]),
+      [['gate', 'pg', ['go', 'stop']]],
+      `a ${status} gate on the frontier needs a person`,
+    );
+    assert.equal(answerCommand(items[0], 'G'), 'graphwatch decide G pg go|stop --note "<why>"');
+  }
+  // the hosted frontier names a row by node_id and key
+  const hosted = Object.assign([{ node_id: 'g1', key: 'pg' }], { held: [] });
+  assert.equal((await attentionItems([{ ...gate, status: 'pending' }], { frontier: hosted })).items.length, 1);
+  // a gate that is finished, or that the frontier does not hold, is not offered
+  for (const status of ['done', 'cancelled']) assert.deepEqual((await attentionItems([{ ...gate, status }], { frontier: onFrontier })).items, []);
+  assert.deepEqual((await attentionItems([{ ...gate, status: 'pending' }], { frontier: Object.assign([], { held: [] }) })).items, []);
+  // the frontier could not be read: the gate's own status decides, and a pending one waits
+  for (const [status, n] of [
+    ['active', 1],
+    ['ready', 1],
+    ['pending', 0],
+    ['failed', 0],
+    ['blocked', 0],
+  ])
+    assert.equal((await attentionItems([{ ...gate, status }], { frontier: null })).items.length, n, `${status} with no frontier`);
+  // ...and so does its prerequisite list
+  const b = { id: 'b1', key: 'bake', type: 'task', status: 'ready' };
+  const waits = { ...gate, status: 'active', depends_on: ['b1'] };
+  assert.deepEqual((await attentionItems([b, waits], { frontier: null })).items, []);
+  assert.equal((await attentionItems([{ ...b, status: 'done' }, waits], { frontier: null })).items.length, 1);
+});
+
+test('a gate held by its decision is listed once, even when the frontier also holds it', async () => {
+  const g = { id: 'n2', key: 'budget', type: 'gate', status: 'blocked', data: { options: ['yes', 'no'], proceed: ['yes'] } };
+  const frontier = Object.assign([{ id: 'n2', key: 'budget' }], { held: [{ node_id: 'n2', key: 'budget', why: 'gate_held' }] });
+  const { items } = await attentionItems([g], { frontier });
+  assert.deepEqual(
+    items.map((i) => [i.kind, i.ref, Boolean(i.held)]),
+    [['gate', 'budget', true]],
+  );
+});
+
+test('a held entry that names its step by id only is the same step as its review row', async () => {
+  const nodes = [{ id: 'n3', key: 'flaky', type: 'task', status: 'needs_review' }];
+  const review = [{ id: 'r:1', node_key: 'flaky', kind: 'rejections_exhausted' }];
+  const frontier = Object.assign([], { held: [{ node_id: 'n3', why: 'needs_review' }] });
+  const { items } = await attentionItems(nodes, { review, frontier });
+  assert.deepEqual(
+    items.map((i) => [i.kind, i.ref]),
+    [['review', 'flaky']],
+  );
+  // with no row to cover it, it is listed under the step's key
+  const alone = await attentionItems(nodes, { frontier });
+  assert.deepEqual(
+    alone.items.map((i) => [i.kind, i.ref]),
+    [['held', 'flaky']],
+  );
+});
+
 test('reviewActions still prefers the row, then the kind', () => {
   assert.deepEqual(reviewActions({ kind: 'node_over_cap', actions: ['split'] }), ['split']);
   assert.deepEqual(reviewActions({ kind: 'node_over_cap' }), ['continue', 'split']);
+  assert.deepEqual(reviewActions({ kind: 'graph_over_budget' }), ['continue', 'dismiss']);
   assert.equal(reviewActions({ kind: 'nope' }), null);
 });

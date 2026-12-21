@@ -278,6 +278,52 @@ test('an over-cap row that went over its dollar cap is answered with --max-usd',
   }
 });
 
+test('an epoch over the graph budget is answered with a raised token budget or a dismissal', async () => {
+  const m = liteShaped();
+  m.review.push({
+    id: 'graph_over_budget:g1:1',
+    kind: 'graph_over_budget',
+    node_key: 'g1',
+    actions: ['continue', 'dismiss'],
+    reason: 'epoch 1 used 90000 tokens of a 50000 budget; no agent claims until you answer',
+  });
+  const s = await serve(m);
+  try {
+    const r = await status(s.url);
+    assert.equal(counts(r.out).needsYou, 5);
+    assert.match(r.out, /^    answer: ! graphwatch resolve g1 graph_over_budget:g1:1 continue --token-budget <n>\|dismiss --note "<why>"$/m, r.out);
+    const row = (await statusJson(s.url)).needs_you.find((i) => i.review_kind === 'graph_over_budget');
+    assert.deepEqual(row.actions, ['continue', 'dismiss']);
+    assert.equal(row.answer, 'graphwatch resolve g1 graph_over_budget:g1:1 continue --token-budget <n>|dismiss --note "<why>"');
+    // the hosted queue lists no actions on a row: the kind's table answers it
+    delete m.review.at(-1).actions;
+    assert.match((await status(s.url)).out, / graph_over_budget:g1:1 continue --token-budget <n>\|dismiss --note/);
+  } finally {
+    s.close();
+  }
+});
+
+test('a gate the frontier holds is a gate to decide in any status the servers take a decision in, not one waiting', async () => {
+  for (const st of ['pending', 'ready', 'failed', 'needs_review']) {
+    const m = liteShaped();
+    m.nodes.push({ id: 'n-pg', key: 'pg', type: 'gate', status: st, title: `${st} gate`, data: { options: ['go', 'stop'] } });
+    m.frontier = ['ship_gate', 'pg'];
+    const s = await serve(m);
+    try {
+      const r = await status(s.url);
+      const c = counts(r.out);
+      assert.equal(c.needsYou, 5, `${st}: ${r.out}`);
+      assert.equal(c.gates, 2, st);
+      assert.equal(c.waiting, 1, `${st}: only the gate behind an undone step still waits`);
+      assert.match(r.out, /^  pg: [^\n]*\n    answer: ! graphwatch decide g1 pg go\|stop --note "<why>"$/m, `${st}: ${r.out}`);
+      assert.match(r.out, /^gates waiting on earlier nodes \(1\): later$/m);
+      assert.equal((await statusJson(s.url)).needs_you.length, 5);
+    } finally {
+      s.close();
+    }
+  }
+});
+
 test('a failed step nothing will retry is said, and is not counted as something a person answers', async () => {
   const m = liteShaped();
   m.nodes.push({ id: 'n-dead', key: 'dead', type: 'task', status: 'failed', title: 'Gave up' });

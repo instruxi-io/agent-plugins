@@ -1,5 +1,5 @@
 {
-  "_readme": "Pinned upstream API contracts the plugin calls. `npm run sync:spec` fetches each at `ref` and rewrites spec/ and the sha256 values; `npm run sync:spec -- --bump` moves the refs to each default branch head. test/api-lock.test.mjs fails when a spec file drifts from its sha256. The mcp ref is the full CR-1 tip of enforcer-v3-mcp main: a164d134f4a65997c9e14d02e6deabdb87e782a3. spec/mcp-manifest.json is tool-names.json at that tip.",
+  "_readme": "Pinned upstream API contracts the plugin calls. `npm run sync:spec` fetches each at `ref` and rewrites spec/ and the sha256 values; `npm run sync:spec -- --bump` moves the refs to each default branch head. test/api-lock.test.mjs fails when a spec file drifts from its sha256. The mcp ref is the full CR-1 tip of enforcer-v3-mcp main: a164d134f4a65997c9e14d02e6deabdb87e782a3. spec/mcp-manifest.json is tool-names.json at that tip. The dag source is enforcer-dag's spec/statuses.json, the shared closed sets (review kinds with the actions each takes, work states); the dispatcher's REVIEW_ACTIONS table is tested against it. It is `pinned`: `--bump` leaves it at its ref (the daily sync job reads no other repo than the services'), so move its ref by hand and run `npm run sync:spec` when enforcer-dag changes the review kinds.",
   "sources": {
     "graph": {
       "repo": "enforcer-graph",
@@ -45,6 +45,16 @@
       "file": "spec/mcp-manifest.json",
       "upstream_sha256": "ea82b3f2125a2637f944928db452f19e087151597cba266f5b14f9b46fd11b0d",
       "sha256": "ea82b3f2125a2637f944928db452f19e087151597cba266f5b14f9b46fd11b0d"
+    },
+    "dag": {
+      "repo": "enforcer-dag",
+      "path": "spec/statuses.json",
+      "kind": "json",
+      "pinned": true,
+      "ref": "012a20cf4049e1a3e65c2d7a940ed91d7c56f05b",
+      "file": "spec/statuses.json",
+      "upstream_sha256": "8fd7412f47093482088b46ba521dcd093c04fa7a1027523ac9a4185a44dc21ac",
+      "sha256": "ae261ebe72cd1a69a28a1e2e05299ff06b601bf1938a33e747852eabdb56e65d"
     }
   }
 }

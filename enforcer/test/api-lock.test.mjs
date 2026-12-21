@@ -1,4 +1,4 @@
-// The pinned upstream API contracts under lib/api: the lock names five sources,
+// The pinned upstream API contracts under lib/api: the lock names six sources,
 // every spec file still hashes to what the lock says, and the Swagger 2 ->
 // OpenAPI 3 conversion behaves.
 import test from 'node:test';
@@ -12,8 +12,8 @@ import { swagger2ToOpenapi3 } from '../lib/api/convert.mjs';
 const api = resolve(dirname(fileURLToPath(import.meta.url)), '../lib/api');
 const lock = JSON.parse(readFileSync(resolve(api, 'spec.lock.json'), 'utf8'));
 
-test('lock lists five sources with ref and sha256', () => {
-  assert.deepEqual(Object.keys(lock.sources).sort(), ['files', 'governance', 'graph', 'mcp', 'v3']);
+test('lock lists six sources with ref and sha256', () => {
+  assert.deepEqual(Object.keys(lock.sources).sort(), ['dag', 'files', 'governance', 'graph', 'mcp', 'v3']);
   for (const [name, s] of Object.entries(lock.sources)) {
     // 8 to 40: mcp may be an abbreviated tip when the private repo cannot be fetched.
     // Every other source in this lock is still a full 40-character SHA.
@@ -37,6 +37,9 @@ test('spec files match the lock', () => {
   }
   const m = JSON.parse(readFileSync(resolve(api, lock.sources.mcp.file), 'utf8'));
   assert.ok(Array.isArray(m.tools) && m.tools.length > 0);
+  // the shared closed sets (enforcer-dag): the review kinds each name the actions that resolve them
+  const sets = JSON.parse(readFileSync(resolve(api, lock.sources.dag.file), 'utf8')).sets;
+  assert.ok(sets.review_kind.length > 0 && sets.review_kind.every((k) => k.actions.length > 0), 'every review kind lists its actions');
 });
 
 test('swagger 2 input converts to openapi 3', () => {
