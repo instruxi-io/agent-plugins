@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ACTIONS, MIN_HERDR_VERSION, PANES, PLUGIN_ID, manifest, manifestPath, packageVersion, toToml } from '../../src/herdr/manifest.mjs';
+import { ACTIONS, MIN_HERDR_VERSION, PANES, PLUGIN_ID, manifest, manifestPath, packageVersion, paneForAction, toToml } from '../../src/herdr/manifest.mjs';
 
 test('the committed herdr-plugin.toml is what npm run gen:herdr writes', () => {
   const committed = readFileSync(manifestPath(), 'utf8').replace(/\r\n/g, '\n');
@@ -20,9 +20,10 @@ test('the manifest carries the package version, the id, the Herdr version the sp
   assert.deepEqual(m.platforms, ['linux', 'macos']);
 });
 
-test('placements: the plan is a tab, needs-you and the picker popups, the log a split', () => {
+test('placements: the plan is a tab, needs-you and the picker popups, the log and the dispatcher splits', () => {
   const by = Object.fromEntries(manifest().panes.map((p) => [p.id, p]));
-  assert.deepEqual(Object.keys(by).sort(), ['log', 'needs-you', 'pick', 'plan']);
+  assert.deepEqual(Object.keys(by).sort(), ['dispatch', 'log', 'needs-you', 'pick', 'plan']);
+  assert.equal(by.dispatch.placement, 'split');
   assert.equal(by.plan.placement, 'tab');
   assert.equal(by['needs-you'].placement, 'popup');
   assert.equal(by.pick.placement, 'popup');
@@ -30,13 +31,14 @@ test('placements: the plan is a tab, needs-you and the picker popups, the log a 
   for (const p of Object.values(by)) assert.deepEqual(p.command, ['node', 'bin/enforcer', 'herdr', 'pane', p.id]);
 });
 
-test('one action per pane, plus status; every command is relative to the plugin directory and none passes --cwd', () => {
+test('one action per pane, plus status, stop and stop-now; every command is relative to the plugin directory and none passes --cwd', () => {
   const m = manifest();
   assert.deepEqual(
     m.actions.map((a) => a.id),
-    [...PANES.map((p) => p.action), 'status'],
+    [...PANES.map((p) => p.action), 'status', 'stop', 'stop-now'],
   );
-  assert.equal(ACTIONS.length, PANES.length + 1);
+  assert.equal(ACTIONS.length, PANES.length + 3);
+  assert.equal(paneForAction('dispatch')?.id, 'dispatch', 'the dispatch action opens the dispatcher pane');
   for (const a of m.actions) {
     assert.deepEqual(a.command, ['node', 'bin/enforcer', 'herdr', 'action', a.id]);
     assert.deepEqual(a.contexts, ['workspace']);

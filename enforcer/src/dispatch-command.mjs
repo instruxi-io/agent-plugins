@@ -35,7 +35,7 @@ export const HELP = `usage: enforcer dispatch <graph> [--lite] [--workers N] [--
        enforcer dispatch                                                               on a terminal: pick a graph from that list (up/down, Enter; q or Esc cancels), then start it
        enforcer dispatch status [<graph>] [--json] [--lite]                            what it is doing and what it needs from you (--json: the same, for a program to read)
        enforcer dispatch prune [--yes] [--repo-root dir]                               list (or with --yes remove) worktrees whose PR merged and no live worker holds
-       enforcer dispatch stop <graph> [--lite]                                         finish running workers, start no new ones, then exit
+       enforcer dispatch stop <graph> [--now] [--lite]                                 finish running workers, start no new ones, then exit (--now: stop them now and give their steps back)
        enforcer dispatch tail [<graph>] [--node <key>|--workers] [--no-follow] [--lines N] [--lite]   follow the dispatcher's log, one step's current attempt, or every running worker, as plain lines (tail --help)
        enforcer dispatch watch [--for me|mine] [--agent name] [--max-graphs N]         daemon: keep a dispatcher on every graph the work lobby offers you (watch --help)
        enforcer dispatch unpark <graph-id>                                              let the watcher start a graph it parked after nodes were left for a person
@@ -149,8 +149,13 @@ const tailLine = (p) => {
   }
 };
 
-/** `check` and `launch` are the preflight and the detached start; a test gives its own, so the lines this prints can be run without a real plan. */
-export async function start(argv, env = process.env, { check = preflight, launch = spawn } = {}) {
+/**
+ * `check` and `launch` are the preflight and the detached start; a test gives its own, so the lines this prints can be run
+ * without a real plan. With --foreground, `hooks` go to the dispatcher (run.mjs Dispatcher) and `onHeld(text, holder)`, when
+ * given, is what happens when another dispatcher holds the graph, in place of printing `text` and exiting 2 (the Herdr
+ * dispatcher pane follows that dispatcher instead).
+ */
+export async function start(argv, env = process.env, { check = preflight, launch = spawn, hooks = undefined, onHeld = undefined } = {}) {
   const graph = graphArg(argv);
   const flag = (n) => flagValue(argv, n);
   const repoRoot = flag('--repo-root');
@@ -179,6 +184,7 @@ export async function start(argv, env = process.env, { check = preflight, launch
   if (foreground) {
     const held = await foregroundHeld(graph, argv, env);
     if (held) {
+      if (onHeld) return onHeld(held);
       process.stderr.write(held);
       return 2;
     }
@@ -235,7 +241,7 @@ export async function start(argv, env = process.env, { check = preflight, launch
     writeFileSync(join(dir, 'dispatcher.pid'), String(process.pid));
     process.stdout.write(`dispatching ${graph} in the foreground: pid ${process.pid}. Ctrl-C finishes running workers and exits; twice stops them now\n`);
     const { main: runtime } = await import('./dispatch/run.mjs');
-    return runtime(args.slice(3), env);
+    return runtime(args.slice(3), env, { hooks });
   }
   const out = openSync(join(dir, 'dispatcher.out'), 'a');
   const child = launch(process.execPath, args, { detached: true, stdio: ['ignore', out, out], env });
@@ -586,22 +592,42 @@ export async function statusJson(graph, env = process.env) {
   };
 }
 
-export async function stop(graph, env = process.env, waitMs = 600000) {
+/**
+ * Ask the dispatcher of `graph` on this machine to stop, and do not wait: drain (the stop file: running workers finish, no
+ * new ones start), or with `now` stop now (SIGTERM: every worker is stopped and its step given back, run.mjs shutdown).
+ * Returns {pid, text}: pid null when none runs here (text then says where one runs, if anywhere).
+ */
+export function requestStop(graph, env = process.env, { now = false } = {}) {
   const dir = stateDir(graph, env);
   const pids = readJson(join(dir, 'pids.json'));
   if (!pids?.dispatcher || !alive(pids.dispatcher)) {
-    process.stdout.write(`no dispatcher is running for ${graph}\n`);
+    let text = `no dispatcher is running for ${graph}\n`;
     for (const d of dispatchStates(env).filter((x) => x.graph === graph && alive(x.dispatcher) && onServer(x.server, env)))
-      process.stdout.write(`one runs on ${d.server}: ${dispatchCommand(`stop ${graph}`, d.server, env)}\n`);
-    return 0;
+      text += `one runs on ${d.server}: ${dispatchCommand(`stop ${graph}${now ? ' --now' : ''}`, d.server, env)}\n`;
+    return { pid: null, text };
+  }
+  if (now) {
+    try {
+      process.kill(pids.dispatcher, 'SIGTERM');
+    } catch (e) {
+      return { pid: null, text: `could not signal the dispatcher of ${graph} (pid ${pids.dispatcher}): ${e.code || e.message}\n` };
+    }
+    return { pid: pids.dispatcher, text: `stop now requested for ${graph}: running workers are stopped and their steps given back\n` };
   }
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'STOP'), '');
-  process.stdout.write(`stop requested for ${graph}: running workers finish, no new ones start\n`);
+  return { pid: pids.dispatcher, text: `stop requested for ${graph}: running workers finish, no new ones start\n` };
+}
+
+export async function stop(graph, env = process.env, waitMs = 600000, { now = false } = {}) {
+  const dir = stateDir(graph, env);
+  const { pid, text } = requestStop(graph, env, { now });
+  process.stdout.write(text);
+  if (!pid) return 0;
   const end = Date.now() + waitMs;
-  while (alive(pids.dispatcher) && Date.now() < end) await new Promise((r) => setTimeout(r, 1000));
-  if (alive(pids.dispatcher)) {
-    process.stdout.write(`still draining (pid ${pids.dispatcher}); check: ${inUse(`status ${graph}`, env)}\n`);
+  while (alive(pid) && Date.now() < end) await new Promise((r) => setTimeout(r, 1000));
+  if (alive(pid)) {
+    process.stdout.write(`still ${now ? 'stopping' : 'draining'} (pid ${pid}); check: ${inUse(`status ${graph}`, env)}\n`);
     return 1;
   }
   process.stdout.write('dispatcher stopped\n');
@@ -719,11 +745,13 @@ export async function main(argv, env = process.env) {
       return 0;
     }
     if (sub === 'stop') {
-      if (!rest[0]) {
-        process.stderr.write('usage: enforcer dispatch stop <graph>\n');
+      const now = rest.includes('--now');
+      const g = rest.find((x) => !x.startsWith('-'));
+      if (!g) {
+        process.stderr.write('usage: enforcer dispatch stop <graph> [--now]\n');
         return 2;
       }
-      return await stop(rest[0], env);
+      return await stop(g, env, undefined, { now });
     }
     if (sub === 'prune') {
       const i = rest.indexOf('--repo-root');

@@ -4,16 +4,17 @@
 
 ## What you get
 
-A plan opens in Herdr in four ways, each a pane you open with one key.
+A plan opens in Herdr in four ways, each a pane you open with one key, and its dispatcher can run in a fifth.
 
 - **The plan** opens as a tab of its own. It is the live Graph Watch view: the plan drawn as a graph of steps, each with its name and its state beside it (a gate ready for your decision says `decide`, a gate held by its decision says `held`, a step over its cap says `over cap`), with a header line above it that says which plan it is, whether a dispatcher is running for it, how many steps need you, and whether the live feed is connected. Press `tab` inside it to change how the plan is drawn, and `q` to close it.
 - **Needs you** opens as a popup over whatever you were doing, 80% of the window wide and 70% tall. It lists the steps that wait for a person (a gate to decide, a gate held by its decision, a step over its cap, a review) and takes your answer as a line of text, such as `1 approve`. Type `help` for the words. Type `quit` and press Enter, or press Ctrl-C, to close it (the Esc key does not close this one: the popup reads whole lines).
 - **The log** opens as a split beside the pane you were in. It follows the dispatcher and its workers as they run. When no dispatcher is running for the plan it says so and shows what was logged before.
+- **The dispatcher** opens as a split beside the pane you were in, and runs the plan there: it starts workers on the steps that are ready, as `enforcer dispatch <plan> --foreground --attend` would in a terminal, and you see what it does as it does it. Ctrl-C once lets the running workers finish and starts no new one; twice stops them now. More in "The dispatcher pane" below.
 - **The picker** opens as a popup too. It lists the plans on your servers, each with its server and how many need you, and opens the one you choose in a tab. It is for a workspace that has no plan set yet, or for changing plans. It remembers your choice for that workspace.
 
-There is also a **status** key that does not open a pane: it shows one Herdr notification, such as `Graph Watch: <plan id>: 4 need you, 2 running, 1 of 8 done`.
+There is also a **status** key that does not open a pane: it shows one Herdr notification, such as `Graph Watch: <plan id>: 4 need you, 2 running, 1 of 8 done`, and two keys that stop the plan's dispatcher on this machine: **stop** (running workers finish, no new one starts) and **stop now** (workers are stopped at once and their steps given back).
 
-While a plan tab is open, it also writes to Herdr's sidebar. The agent list shows a row called `graphwatch` that is marked blocked when something needs you, working while steps run and idle otherwise. A line of text on that row, and on the row of the workspace itself in the space list, says `4 need you` while anything does, and shows nothing while nothing does. The plan tab does this, so with no plan tab open the sidebar shows nothing about the plan.
+While a plan tab or a dispatcher pane is open, it also writes to Herdr's sidebar. The agent list shows a row called `graphwatch` that is marked blocked when something needs you, working while steps run and idle otherwise. A line of text on that row, and on the row of the workspace itself in the space list, says `4 need you` while anything does, and shows nothing while nothing does. Only one pane does this for a plan at a time: while a dispatcher pane runs the plan, that pane has the row and the plan tab stands back; when the dispatcher ends, the plan tab takes the row back within a second or two. With neither open the sidebar shows nothing about the plan.
 
 ## Install in three commands
 
@@ -42,6 +43,7 @@ To take it out: `herdr plugin unlink instruxi.graphwatch` (Herdr must be running
 | Plan | a new tab in the current workspace | `graphwatch --graph <plan> --stay` with the sidebar report alongside |
 | Needs you | a popup, 80% by 70% | `graphwatch attend <plan>` |
 | Dispatcher and workers | a split beside the focused pane | `enforcer dispatch tail <plan> --workers` |
+| Dispatcher | a split beside the focused pane | the dispatcher itself (`enforcer dispatch <plan> --foreground --attend`), with the sidebar report alongside |
 | Pick a plan | a popup, 80% by 70% | a list of the plans on your servers |
 
 Nothing opens by itself: a pane opens when you press its key (or run it from a shell, below).
@@ -57,6 +59,9 @@ Herdr has one prefix key (Ctrl-B unless you changed it). Press it, let go, then 
 | prefix, Alt+l | open the dispatcher and worker log (a split) |
 | prefix, Alt+g | pick a plan (a popup) |
 | prefix, Alt+s | show the plan's status as a notification |
+| prefix, Alt+d | run the dispatcher in a split |
+| prefix, Alt+x | stop the dispatcher: running workers finish |
+| prefix, Alt+k | stop the dispatcher now: steps given back |
 
 ```toml
 [[keys.command]]
@@ -88,11 +93,29 @@ key = "prefix+alt+s"
 type = "plugin_action"
 command = "instruxi.graphwatch.status"
 description = "Graph Watch: status"
+
+[[keys.command]]
+key = "prefix+alt+d"
+type = "plugin_action"
+command = "instruxi.graphwatch.dispatch"
+description = "Graph Watch: run the dispatcher"
+
+[[keys.command]]
+key = "prefix+alt+x"
+type = "plugin_action"
+command = "instruxi.graphwatch.stop"
+description = "Graph Watch: stop the dispatcher (drain)"
+
+[[keys.command]]
+key = "prefix+alt+k"
+type = "plugin_action"
+command = "instruxi.graphwatch.stop-now"
+description = "Graph Watch: stop the dispatcher now"
 ```
 
 Change any key you like: the part that matters is the `command`. Alt reaches Herdr only when your terminal sends it as Escape followed by the letter; if Alt+p does nothing, set that option in your terminal (iTerm2 calls it "Left Option key: Esc+"), or pick another key.
 
-Without a key, from any shell: `herdr plugin action invoke instruxi.graphwatch.open-plan`, and the same with `open-needs-you`, `open-log`, `pick` and `status`.
+Without a key, from any shell: `herdr plugin action invoke instruxi.graphwatch.open-plan`, and the same with `open-needs-you`, `open-log`, `pick`, `status`, `dispatch`, `stop` and `stop-now`.
 
 ## The sidebar snippet
 
@@ -162,10 +185,24 @@ The doctor follows the same order, so its Server, Credential, Lite and Plan line
 
 The server and the key come from the same place everything else in enforcer gets them, so `enforcer where` in the workspace's directory shows what a pane will use: the server, where its key is found, and whether the Lite app is running. A plan on this machine uses the Lite app's token file; a hosted one uses your sign-in. The panes are given the path of the token file, never the key, so a key never appears in a command line or in the environment of a pane.
 
+## The dispatcher pane
+
+Press prefix, Alt+d (or run `herdr plugin action invoke instruxi.graphwatch.dispatch`). The pane finds the plan and the server the same way the plan tab does, checks the plan as `enforcer dispatch` does before it starts (what it found is printed at the top), and then runs the dispatcher in the pane itself, so it lives exactly as long as the pane. It starts as many workers as `enforcer dispatch` would and writes each step's progress in the pane, the same lines `enforcer dispatch tail` shows.
+
+- **Ctrl-C once** stops launching: the workers already running finish their steps, no new step starts, and when the last one is done the dispatcher ends and the pane says so. Press any key to close it.
+- **Ctrl-C twice** within five seconds stops the running workers now. Each step they were on goes back to `ready` with no failure counted (its run is reported cancelled, stopped), so the next dispatcher picks it up again.
+- **Stop keys.** prefix, Alt+x does what one Ctrl-C does, and prefix, Alt+k what two do, from any pane. They also work for a dispatcher started in the background with `enforcer dispatch` (the same as `enforcer dispatch stop <plan>` and `enforcer dispatch stop <plan> --now`).
+- **A plan that already has a dispatcher.** A second dispatcher pane for the same plan does not start another one: it says which machine and process holds the plan, and follows that dispatcher's log instead. When that dispatcher ends, it says so and waits for a key.
+- **The sidebar.** The pane has the plan's row in the agent list: blocked when something needs you, working while a worker runs, idle otherwise, with the counts as its message (`1 needs you, 2 running, 5 of 12 done`), and the `4 need you` text on its row and on its workspace's row. It takes them off when it ends.
+- **Notifications.** When something new needs you (a gate to decide, a review, a step over its cap), the pane says so in its log and sends a notification. Inside Herdr that is Herdr's own notification, which Herdr shows only when you turned its notifications on (`[ui.toast]` with `delivery = "herdr"`, or `"terminal"` or `"system"`, in Herdr's config, and a Herdr window open). When Herdr does not show it, the desktop notification goes out instead, so none is lost, and the pane says once which of the two it uses.
+- **An error** (no server, a check that fails before it starts) is printed in the pane, which then waits for a key, so you can read it.
+
+The key it uses to talk to the server is never in the pane's command line or in the environment Herdr keeps for the pane: like `enforcer dispatch`, it finds the key itself, the same way the plan tab finds its server.
+
 ## What closing a pane does
 
-Closing a pane sends it a hang-up. The plan tab stops graphwatch, takes its sidebar report off, and clears `4 need you` from the workspace's row in the space list within a moment; the plan itself is not touched. Closing the needs-you popup stops it listening; answers you already sent stay sent. Closing the log pane stops the tail; it only ever reads, so no dispatcher or worker is affected. If a pane's process is killed instead of the pane being closed, nothing gets the chance to clean up, and the workspace's sidebar text goes away after three minutes by itself.
+Closing a pane sends it a hang-up. The plan tab stops graphwatch, takes its sidebar report off, and clears `4 need you` from the workspace's row in the space list within a moment; the plan itself is not touched. Closing the needs-you popup stops it listening; answers you already sent stay sent. Closing the log pane stops the tail; it only ever reads, so no dispatcher or worker is affected. Closing the dispatcher pane, or stopping Herdr, stops its workers now and gives their steps back, as Ctrl-C twice does: Herdr ends a closing pane's processes within about half a second, which is not always enough to stop a worker and tell the server, so at the first hang-up the pane starts a small process of its own that ends the workers, reports each open step back to `ready` with no failure counted, and releases the plan for the next dispatcher. It takes a few seconds and needs the server to be reachable then; if it is not, the steps stay claimed until their lease runs out (a few minutes), and the next dispatcher takes them up after that. If a pane's process is killed instead of the pane being closed, nothing gets the chance to clean up, and the workspace's sidebar text goes away after three minutes by itself.
 
 ## What is not done yet
 
-Starting the dispatcher from a pane, and reading its status in the sidebar, arrives with the next release. Until then run `enforcer dispatch <plan> --foreground` in an ordinary Herdr pane if you want to watch the dispatcher there (Ctrl-C drains it), or start it as you do today; the plan, needs-you and log panes work the same either way.
+One key that opens the whole layout at once (the plan on the left, the dispatcher top right, the log bottom right) arrives with the next release. Until then open each with its own key. A dispatcher started outside Herdr (`enforcer dispatch <plan>` in the background) keeps working as before, and the plan, needs-you and log panes show it the same way; it just has no pane and no sidebar row of its own.

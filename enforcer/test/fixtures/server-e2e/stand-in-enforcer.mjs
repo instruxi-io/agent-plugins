@@ -24,6 +24,8 @@ export async function startStandIn({ key = null, stopRoute = true } = {}) {
   const complete = (n, runId, outcome, error = '') => {
     const run = n.runs.find((r) => r.id === runId);
     if (!run) return null;
+    // a run that has ended stays as it ended: a second report changes nothing (Graph Watch Lite answers it with the run)
+    if (run.status !== 'running') return { run, node_status: n.status };
     Object.assign(run, { status: outcome, error });
     const givesBack = outcome === 'cancelled' && (run.cancel_requested || String(error).split(':')[0].trim() === 'stopped');
     const status = outcome === 'succeeded' ? 'done' : outcome === 'cancelled' ? (givesBack ? 'ready' : 'cancelled') : 'failed';

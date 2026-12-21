@@ -34,6 +34,12 @@ width = "80%"
 height = "70%"
 command = ["node", "bin/enforcer", "herdr", "pane", "pick"]
 
+[[panes]]
+id = "dispatch"
+title = "Dispatcher"
+placement = "split"
+command = ["node", "bin/enforcer", "herdr", "pane", "dispatch"]
+
 [[actions]]
 id = "open-plan"
 title = "Graph Watch: open the plan"
@@ -59,7 +65,25 @@ contexts = ["workspace"]
 command = ["node", "bin/enforcer", "herdr", "action", "pick"]
 
 [[actions]]
+id = "dispatch"
+title = "Graph Watch: run the dispatcher here"
+contexts = ["workspace"]
+command = ["node", "bin/enforcer", "herdr", "action", "dispatch"]
+
+[[actions]]
 id = "status"
 title = "Graph Watch: status of the plan"
 contexts = ["workspace"]
 command = ["node", "bin/enforcer", "herdr", "action", "status"]
+
+[[actions]]
+id = "stop"
+title = "Graph Watch: stop the dispatcher (running workers finish)"
+contexts = ["workspace"]
+command = ["node", "bin/enforcer", "herdr", "action", "stop"]
+
+[[actions]]
+id = "stop-now"
+title = "Graph Watch: stop the dispatcher now (steps given back)"
+contexts = ["workspace"]
+command = ["node", "bin/enforcer", "herdr", "action", "stop-now"]
