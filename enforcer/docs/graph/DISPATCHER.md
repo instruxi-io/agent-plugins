@@ -334,6 +334,74 @@ the running dispatchers: `{graph, server, pid}`):
   `status` calls stranded (lease lapsed), orphaned (held with no dispatcher running), quiet (no log output) or gate runs,
   with the milliseconds that applies to each.
 
+### Following it: `enforcer dispatch tail`
+
+```
+enforcer dispatch tail [<graph>] [--node <key> | --workers] [--lines N] [--no-follow] [--color] [--lite]
+```
+
+Follows what a dispatcher and its workers write, as plain lines, in a terminal or a pane. The graph is the one named, else
+`GRAPH_ID`, else the project's `.enforcer/graph.json`. The server and the state directory come from the one resolver every
+`dispatch` command uses (`src/where.mjs`; `enforcer where <graph>` prints the directory): `--lite`, or a `graph.json` that
+names the Graph Watch Lite app's port, works with nothing exported.
+
+| Form | What it follows |
+|---|---|
+| `tail <graph>` | the dispatcher's readable log, `<state>/dispatcher.log`, as it is written (`12:01:03 launch prep pid=...`) |
+| `tail <graph> --node <key>` | that step's current attempt, `<state>/logs/<key>[.e<epoch>].<attempt>.jsonl` (`.log` for a landing worker). The current attempt is the file written to most recently, since a restarted dispatcher counts its attempts from 1 again. When the next attempt starts it says `-- following <key>.2.jsonl` and moves on to it. |
+| `tail <graph> --workers` | the dispatcher's log and every running worker (the live ones in `pids.json`) in one stream; each worker's lines start with `[<key>] `, the dispatcher's lines have no prefix. A worker that starts is picked up from its first line, one that ends is let go after its last. |
+
+A worker's stream is the harness's own JSON (`stream-json` for Claude Code, `--json` for Codex, and Gemini's and Grok's).
+Each event is turned into the plain lines a person reads, the same for every harness: the session start, what the worker said,
+one line for each tool call, each error, and how it ended. A line that is not JSON (the harness's own stderr) is shown as it is.
+
+```
+session started (claude-sonnet-4-5)
+I will read the plan first, then run the tests.
+> Read: /work/repo/src/a.mjs
+> Bash: npm test --silent
+! Bash failed: Error: 2 tests failed
+> graph_report: {"graph":"g1","status":"succeeded"}
+result: success, 14 turns, $0.41
+```
+
+`> <tool>: <the part of its input that says what it does>` is a tool call (a shell command, a file path, a pattern; the
+rest as short JSON), clipped to one line; `! ...` is an error (a tool result flagged as one, a failed turn, an error result).
+A tool's successful output is not shown. The files themselves are untouched, and hold everything.
+
+**Redaction.** Every line goes through the redaction the files get when a worker exits (`redactText`, `src/dispatch/logs.mjs`:
+the literal keys this process knows, then the patterns of `src/graph/redact.mjs`) before it is printed. That matters because a
+live worker stream is redacted on disk only at its end: until then it holds whatever a tool echoed. The literal keys are the
+server's key (`ENFORCER_API_KEY`, `GRAPH_API_KEY`), the key a `--lite` or graph.json resolution read from the app's token file,
+the key workers run on, and `ENFORCER_AGENT_KEY`; a worker or agent token (`ag_...`, `env3_...`), a bearer token, an
+`X-API-Key` header, a `KEY=`, `TOKEN=` or `SECRET=` assignment and a private key are caught whatever the key is. A line is
+shown only once its newline is there, so a key that arrives in two reads is whole when it is redacted; a private key in plain
+text is hidden from its BEGIN line to its END line. Escape sequences and control characters are removed from every line, so a
+tool's output cannot move the cursor, set a title or write the clipboard of the terminal it is read in.
+
+**Waiting, and what it says.** Notes about the tail itself go to stderr as `-- ...` lines, each said once, so stdout is only
+what the dispatcher and its workers wrote:
+
+- a log that does not exist yet is waited for (`-- no log for step prep yet; waiting for it to start`), and shown from its
+  first line when it appears;
+- with no dispatcher running it shows what is logged, says so (`-- no dispatcher is running for g1; showing what is logged,
+  and following in case one starts`), keeps following, and says when one starts and when it stops;
+- a half-written last line is not shown until its newline is there;
+- a stream that is rewritten in place when its worker exits (the redaction above) is not shown twice, and one that a restarted
+  dispatcher replaces is read from its start.
+
+**Options.** `--lines N` first shows the last N lines of each file (default 20; `--lines 0` shows only what comes next).
+`--no-follow` shows that and exits, for a script or a test: it exits 0, or 1 when there is no log to show (a graph with no
+state directory, a step with no stream). An unfinished last line is shown then only when its file has been quiet for two
+seconds. `--color` colours the step names and the errors; there is no colour otherwise, and the output is the same on a
+terminal and in a pipe. Ctrl-C, a terminate and a hang-up end it with exit 0 and no stack trace, and so does the reader of its
+output going away (`| head`, a closed pane), at the next line it has to write, as `tail -f` does. A bad option is exit 2.
+
+A finished stream was redacted in place when its worker exited, by the same patterns, and a pattern that ends at a quote can
+take the backslash of an escaped one with it (`\"X-API-Key: <key>\"` in a tool's command). That line is then no longer JSON,
+and `tail` shows its text as it is (redacted) and not as a plain line. A stream followed while its worker runs has no such
+line: it is read as the worker wrote it and redacted after it has been turned into plain text.
+
 ### Headless workers: the graph tools are refused in `claude -p` (2026-10-02)
 
 The hosted MCP server marks every write tool, the work loop included,

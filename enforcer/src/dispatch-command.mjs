@@ -36,6 +36,7 @@ export const HELP = `usage: enforcer dispatch <graph> [--lite] [--workers N] [--
        enforcer dispatch status [<graph>] [--json] [--lite]                            what it is doing and what it needs from you (--json: the same, for a program to read)
        enforcer dispatch prune [--yes] [--repo-root dir]                               list (or with --yes remove) worktrees whose PR merged and no live worker holds
        enforcer dispatch stop <graph> [--lite]                                         finish running workers, start no new ones, then exit
+       enforcer dispatch tail [<graph>] [--node <key>|--workers] [--no-follow] [--lines N] [--lite]   follow the dispatcher's log, one step's current attempt, or every running worker, as plain lines (tail --help)
        enforcer dispatch watch [--for me|mine] [--agent name] [--max-graphs N]         daemon: keep a dispatcher on every graph the work lobby offers you (watch --help)
        enforcer dispatch unpark <graph-id>                                              let the watcher start a graph it parked after nodes were left for a person
 defaults: ${DEFAULTS.workers} workers, no model cap (each tier's model, or its route's), routes from --routes / ENFORCER_ROUTES / the graph / routes.json, handoff notes ${DEFAULTS.handoff} (--handoff off), warm sessions ${DEFAULTS.warm} (--warm; claude only)
@@ -663,6 +664,7 @@ export async function main(argv, env = process.env) {
     process.stdout.write(HELP);
     return 0;
   }
+  let resolved = null;
   if (argv[0] !== 'run') {
     // one resolver (src/where.mjs): --lite, the environment, the project's graph.json, the saved sign-in. It leaves `env`
     // saying the server and key it found, as exported variables would, so everything below and the detached
@@ -674,10 +676,13 @@ export async function main(argv, env = process.env) {
       return 2;
     }
     argv = u.argv;
+    resolved = u.res;
   }
   const [sub, ...rest] = argv;
   try {
     if (sub === 'list' || sub === '--list') return await list(rest, env);
+    // follow the dispatcher's log or a worker's stream (src/dispatch/tail.mjs); the graph may be the project's
+    if (sub === 'tail') return await (await import('./dispatch/tail.mjs')).main(rest, env, { graph: resolved?.graph ?? null });
     // no graph named (nothing, or only flags such as --attend): a picker on a terminal, else the usage
     if (sub === undefined || graphArg(argv) === undefined) return await pickAndStart(argv, env);
     if (sub === 'status') {
