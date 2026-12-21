@@ -15,14 +15,35 @@ function fixture() {
   return d;
 }
 
-test('bump script edits all ten manifests', () => {
-  assert.equal(MANIFESTS.length, 10);
+test('bump script edits all eleven manifests', () => {
+  assert.equal(MANIFESTS.length, 11);
   const d = fixture();
   bump('9.8.7', d);
   const vs = readVersions(d);
-  assert.equal(vs.length, 10);
+  assert.equal(vs.length, 11);
   for (const v of vs) assert.equal(v.version, '9.8.7', v.file);
   assert.throws(() => bump('nope', d));
+});
+
+test('the Herdr plugin manifest carries the enforcer version, and the bump changes only its version line', () => {
+  const file = 'enforcer/herdr-plugin.toml';
+  assert.ok(
+    MANIFESTS.some((m) => m.file === file && m.toml),
+    'the bump script lists the Herdr manifest',
+  );
+  assert.equal(readVersions('.').find((v) => v.file === file).version, readVersions('.')[0].version);
+  const d = fixture();
+  const before = fs.readFileSync(path.join(d, file), 'utf8');
+  bump('9.8.7', d);
+  const after = fs.readFileSync(path.join(d, file), 'utf8');
+  assert.equal(after, before.replace(/^version = "[^"]*"$/m, 'version = "9.8.7"'));
+  // min_herdr_version is not the plugin's version and stays
+  assert.match(after, /^min_herdr_version = "0\.9\.5"$/m);
+});
+
+test('every manifest agrees on the version', () => {
+  const vs = readVersions('.');
+  for (const v of vs) assert.equal(v.version, vs[0].version, v.file);
 });
 
 test('tag equals plugin.json version', () => {

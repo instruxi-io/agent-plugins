@@ -9,9 +9,9 @@ import { readVersions } from '../scripts/release.mjs';
 const hasClaude = spawnSync('claude', ['--version'], { encoding: 'utf8' }).status === 0;
 const plugin = path.resolve('enforcer');
 
-test('ten manifests agree', () => {
+test('eleven manifests agree (the Herdr plugin manifest included)', () => {
   const vs = readVersions();
-  assert.equal(vs.length, 10);
+  assert.equal(vs.length, 11);
   const set = new Set(vs.map((v) => v.version));
   assert.equal(set.size, 1, JSON.stringify(vs));
 });
