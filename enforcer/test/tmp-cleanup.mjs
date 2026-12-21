@@ -5,14 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enf-test-'));
 process.env.TMPDIR = dir;
-// Isolation: never the developer's HOME, sign-in or harness environment.
+// Isolation: never the developer's HOME, sign-in, harness environment or Graph Watch Lite home.
 const home = path.join(dir, 'home');
 fs.mkdirSync(home, { recursive: true });
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 process.env.npm_config_cache = path.join(dir, 'npm-cache');
 for (const k of Object.keys(process.env)) {
-  if (/^(ENFORCER_|JEV_HOOKS_|GRAPH_|CLAUDE_PLUGIN_|TYPESAFE_|CODEX_HOME$)/.test(k)) delete process.env[k];
+  if (/^(ENFORCER_|JEV_HOOKS_|GRAPH_|GWLITE_|CLAUDE_PLUGIN_|TYPESAFE_|CODEX_HOME$)/.test(k)) delete process.env[k];
 }
 // Suites stub fetch in-process; the detached OAuth refresher (src/refresh-child.mjs) would not see the stub.
 // test/refresh-killed-caller.test.mjs turns it back on for its own children.

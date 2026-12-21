@@ -57,7 +57,7 @@ test('bad GRAPH_HOOK_TIMEOUT is a named error, not a silent disable', () => {
 });
 
 test('every variable has a named check, a default, and a row in docs/CONFIG.md', () => {
-  assert.equal(Object.keys(VARS).length, 22);
+  assert.equal(Object.keys(VARS).length, 23);
   const doc = readFileSync(join(ROOT, 'docs', 'CONFIG.md'), 'utf8');
   for (const [name, spec] of Object.entries(VARS)) {
     assert.ok(doc.includes('`' + name + '`'), name + ' missing from docs/CONFIG.md');

@@ -4,7 +4,7 @@ import { notice, warningNotices } from '../../errors.mjs';
 import { actorKey } from '../state.mjs';
 import { loadRun, saveRun, clearRun } from '../run.mjs';
 import { httpStatus, httpResult } from '../http.mjs';
-import { findConfig, isGraphTool, actorTranscript, transcriptUsage, typedUsage } from './common.mjs';
+import { findConfigLite, isGraphTool, actorTranscript, transcriptUsage, typedUsage } from './common.mjs';
 import { heartbeatAction, noteRunState } from '../run-state.mjs';
 
 const DEFAULT_LEASE = 300;
@@ -39,7 +39,7 @@ const callSeconds = (inp) => {
 
 let lastCall = null;
 export async function beat(inp, run, sid, now = Date.now() / 1000, post = httpResult) {
-  const cfg = findConfig(inp.cwd);
+  const cfg = await findConfigLite(inp.cwd);
   if (!cfg) return null;
   const usage = typedUsage(transcriptUsage(actorTranscript(inp), run.claimed_at));
   // api-used: sends usage; reads data.state,data.lease_expires_at,data.started_at,warnings; headers X-Graph-Client

@@ -71,6 +71,7 @@ export const VARS = {
   GRAPH_INVITE_URL_BASE: { default: '(unset)', check: url },
   GRAPH_JEV_PRICE_PER_MTOK_USD: { default: '(unset)', check: num(0, 1e6) },
   GOVERNOR_HOME: { default: '~/.enforcer-governor', check: nonEmpty },
+  GWLITE_HOME: { default: '<user config dir>/graphwatch-lite', check: nonEmpty },
   CLAUDE_PLUGIN_DATA: { default: '(set by Claude Code)', check: nonEmpty },
 };
 

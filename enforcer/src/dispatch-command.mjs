@@ -15,16 +15,16 @@ import { answerCommand, attentionItems, itemJson, reviewRowsFromNodes } from './
 const HERE = dirname(fileURLToPath(import.meta.url));
 // no model: without --model each node runs on its tier's model (TIER_MODEL) or its route's, never a forced sonnet
 export const DEFAULTS = { workers: 3, warm: 'off', handoff: 'on' };
-export const HELP = `usage: enforcer dispatch <graph> [--workers N] [--model M] [--repo-root dir] [--worker-rules on|off] [--context on|off] [--allow-lint-warnings]   preflight, then start the dispatcher in the background
+export const HELP = `usage: enforcer dispatch <graph> [--lite] [--workers N] [--model M] [--repo-root dir] [--worker-rules on|off] [--context on|off] [--allow-lint-warnings]   preflight, then start the dispatcher in the background
        enforcer dispatch list [--json]                                                 the graphs on this server: name, id, lifecycle/state, steps left (running and ready first)
        enforcer dispatch                                                               on a terminal: pick a graph from that list (up/down, Enter; q or Esc cancels), then start it
-       enforcer dispatch status [<graph>] [--json]                                     what it is doing and what it needs from you (--json: the same, for a program to read)
+       enforcer dispatch status [<graph>] [--json] [--lite]                            what it is doing and what it needs from you (--json: the same, for a program to read)
        enforcer dispatch prune [--yes] [--repo-root dir]                               list (or with --yes remove) worktrees whose PR merged and no live worker holds
-       enforcer dispatch stop <graph>                                                  finish running workers, start no new ones, then exit
+       enforcer dispatch stop <graph> [--lite]                                         finish running workers, start no new ones, then exit
        enforcer dispatch watch [--for me|mine] [--agent name] [--max-graphs N]         daemon: keep a dispatcher on every graph the work lobby offers you (watch --help)
        enforcer dispatch unpark <graph-id>                                              let the watcher start a graph it parked after nodes were left for a person
 defaults: ${DEFAULTS.workers} workers, no model cap (each tier's model, or its route's), routes from --routes / ENFORCER_ROUTES / the graph / routes.json, handoff notes ${DEFAULTS.handoff} (--handoff off), warm sessions ${DEFAULTS.warm} (--warm; claude only)
-server: the one ${BASE_URL_VAR} names, else the saved sign-in's, else the hosted service; every command here is about that server
+server: --lite (the Graph Watch Lite app on this machine: its port and token file), else the one ${BASE_URL_VAR} names, else the project's .enforcer/graph.json's, else the saved sign-in's, else the hosted service; every command here is about that server (see: enforcer where)
 state: ~/.config/enforcer/dispatch/<graph> (dispatcher.log, pids.json, STOP); <graph>@<host>-<port> for a server other than the hosted one
        enforcer dispatch --dry-run <graph>                                             print the planned launches; launch nothing
 other dispatcher flags pass through; see docs/graph/DISPATCHER.md
@@ -588,11 +588,23 @@ export async function pickAndStart(argv, env = process.env, { io = process, api 
 }
 
 export async function main(argv, env = process.env) {
-  const [sub, ...rest] = argv;
-  if (sub === '--help' || sub === '-h') {
+  if (argv[0] === '--help' || argv[0] === '-h') {
     process.stdout.write(HELP);
     return 0;
   }
+  if (argv[0] !== 'run') {
+    // one resolver (src/where.mjs): --lite, the environment, the project's graph.json, the saved sign-in. It leaves `env`
+    // saying the server and key it found, as exported variables would, so everything below and the detached
+    // dispatcher's workers use them. `dispatch run` is started with that `env` already.
+    const { useServer } = await import('./where.mjs');
+    const u = await useServer(argv, { env });
+    if (u.error) {
+      process.stderr.write(`enforcer dispatch: ${u.error}\n`);
+      return 2;
+    }
+    argv = u.argv;
+  }
+  const [sub, ...rest] = argv;
   try {
     if (sub === 'list' || sub === '--list') return await list(rest, env);
     // no graph named (nothing, or only flags such as --attend): a picker on a terminal, else the usage
