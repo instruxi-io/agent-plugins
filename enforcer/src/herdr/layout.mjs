@@ -18,10 +18,13 @@
 //     `--workers`: the dispatcher pane above it already prints the dispatcher's own lines, and the same lines twice are noise.
 //   - The new tab is brought into view with `tab focus` once it is built (`--focus` selects it on the server, but a client that is
 //     attached keeps drawing the tab it had, seen on Herdr 0.9.5).
-//   - Idempotent: when a plan pane for the graph is already open in this workspace, it is shown and nothing is opened. The
-//     layout's own panes are remembered in the plugin's state directory (layout.<graph>.<workspace>.json: pane ids, no key),
-//     and a plan pane opened any other way is known by the status file the plan pane keeps while it runs. A dispatcher that
-//     already runs for the graph is not a case for this file: the dispatcher pane follows it by itself (dispatch-pane.mjs).
+//   - Idempotent, and it fills in what is missing: a layout is open when the tab of a plan pane for the graph holds the
+//     dispatcher and the worker log too, and then it is shown and nothing is opened. The plan pane is found as the layout's own
+//     (remembered in the plugin's state directory, layout.<graph>.<workspace>.json: pane ids, no key) or by the status file the
+//     plan pane keeps while it runs (a plan opened with the plan key, or the picker). A tab that has the plan pane but not the
+//     dispatcher or the log (a plan tab on its own, or a dispatcher pane that has been closed) gets them opened beside it, so
+//     the key brings the whole layout back and never says it is open when it is not. A dispatcher that already runs for the graph
+//     is not a case for this file: the dispatcher pane follows it by itself (dispatch-pane.mjs).
 //   - A step Herdr refuses (a split of a pane that is gone, a plugin that is not linked) undoes what was opened, last first,
 //     and says so; it never leaves half a layout without saying.
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -96,39 +99,64 @@ function removeRecord(ctx, graph) {
 }
 
 /**
- * The plan pane for `graph` that is open in this workspace, or null: {pane_id, tab_id, from}. `from` is 'layout' (one this
- * action opened, still open: the same pane id AND terminal, as a pane id may come round again after Herdr restarts) or
- * 'plan pane' (the plan action or the picker opened it: a pane called Plan with a status file for the graph, which the plan
- * pane keeps while it runs and removes when it ends). Null too when Herdr cannot say which panes there are.
+ * The plan pane for `graph` that is open in this workspace, or null:
+ *   {pane_id, terminal_id, tab_id, from, dispatch, workers}
+ * `from` is 'layout' (one this action opened, still open: the same pane id AND terminal, as a pane id may come round again
+ * after Herdr restarts) or 'plan pane' (the plan action or the picker opened it: a pane called Plan with a status file for
+ * the graph, which the plan pane keeps while it runs and removes when it ends). `dispatch` and `workers` are the panes of the
+ * plan pane's own tab that are the dispatcher and the worker log (by their titles; the log pane counts as a worker log),
+ * or null: the layout is open only when both are there. Null too when Herdr cannot say which panes there are.
  */
 export async function findOpenPlan(ctx, graph, { call = herdr } = {}) {
   if (!ctx.workspaceId || !ctx.stateDir) return null;
   const r = await call(ctx, paneListArgs(ctx.workspaceId));
   if (!r.ok) return null;
   const panes = panesFrom(r.out).filter((p) => !p.workspace_id || p.workspace_id === ctx.workspaceId);
+  /** The plan pane's tab and what else is in it. */
+  const found = (p, from) => {
+    const tab = p.tab_id ?? null;
+    const inTab = (...ids) => {
+      const titles = ids.map((id) => paneById(id)?.title);
+      return (tab && panes.find((x) => x.pane_id !== p.pane_id && x.tab_id === tab && titles.includes(x.label))) || null;
+    };
+    return { pane_id: p.pane_id, terminal_id: p.terminal_id ?? null, tab_id: tab, from, dispatch: inTab('dispatch'), workers: inTab('workers', 'log') };
+  };
   const rec = readRecord(ctx, graph);
   if (rec) {
     const p = panes.find((x) => x.pane_id === rec.plan.pane_id && (!rec.plan.terminal_id || x.terminal_id === rec.plan.terminal_id));
-    if (p) return { pane_id: p.pane_id, tab_id: p.tab_id ?? null, from: 'layout' };
+    if (p) return found(p, 'layout');
     removeRecord(ctx, graph); // that layout was closed
   }
   const title = paneById('plan')?.title;
   for (const p of panes)
     if (p.label === title && existsSync(/** @type {string} */ (statusFilePath({ stateDir: ctx.stateDir, paneId: p.pane_id }, graph))))
-      return { pane_id: p.pane_id, tab_id: p.tab_id ?? null, from: 'plan pane' };
+      return found(p, 'plan pane');
   return null;
 }
 
 /**
- * Open the layout for `target` ({graph, server, lite}, found already), or show the one that is open. Resolves
- *   {ok: true, existing: false, panes: {plan, dispatch, workers}, tab}   opened
- *   {ok: true, existing: true, pane, tab}                            already open: its plan pane was shown
- *   {ok: false, error, step, undone: [pane ids closed again], stuck: [pane ids that could not be closed]}
- * A pane is {pane_id, tab_id, terminal_id, workspace_id}. Never throws.
+ * Open the layout for `target` ({graph, server, lite}, found already), or what is missing of it, or show it. Resolves
+ *   {ok: true, existing: false, panes: {plan, dispatch, workers}, tab}   opened, a new tab
+ *   {ok: true, existing: false, panes, tab, added: [step ids]}            a plan pane was open, and these were opened beside it
+ *   {ok: true, existing: true, pane, tab}                                  open already, all three: its plan pane was shown
+ *   {ok: false, error, step, undone: [pane ids closed again], stuck: [pane ids that could not be closed], kept}
+ * A pane is {pane_id, tab_id, terminal_id, workspace_id}. `kept` is the plan pane that was open before and still is. Never throws.
  */
 export async function openLayout(ctx, target, { call = herdr } = {}) {
   const found = await findOpenPlan(ctx, target.graph, { call });
+  /** @type {Record<string, any>} */
+  const opened = {};
   if (found) {
+    opened.plan = { pane_id: found.pane_id, tab_id: found.tab_id, terminal_id: found.terminal_id, workspace_id: ctx.workspaceId };
+    if (found.dispatch) opened.dispatch = found.dispatch;
+    if (found.workers) opened.workers = found.workers;
+  }
+  // the layout's own worker log, when its dispatcher was closed, has the whole right side now: once the dispatcher is open again it is closed and
+  // opened below it, so the tab ends as the picture says (when Herdr will not close it, it stays where it is)
+  const stale = found && !found.dispatch && found.workers?.label === paneById('workers')?.title ? found.workers : null;
+  if (stale) delete opened.workers;
+  const missing = LAYOUT.filter((step) => !opened[step.id]);
+  if (found && !missing.length) {
     // the tab comes into view (what a client draws), then the plan pane has the keys; showing either is enough
     const tab = found.tab_id ? await call(ctx, focusTabArgs(found.tab_id)) : null;
     const r = await call(ctx, focusPaneArgs(found.pane_id));
@@ -139,15 +167,23 @@ export async function openLayout(ctx, target, { call = herdr } = {}) {
       step: null,
       undone: [],
       stuck: [],
+      kept: found.pane_id,
     };
   }
   const env = { ...openEnv(target), ...(ctx.workspaceCwd ? { [OPEN_CWD_VAR]: ctx.workspaceCwd } : {}) };
-  /** @type {Record<string, any>} */
-  const opened = {};
   /** @type {string[]} */
   const order = [];
+  const added = [];
+  let reclosed = null;
   let failed = null;
-  for (const step of LAYOUT) {
+  for (const step of missing) {
+    if (step.id === 'workers' && stale) {
+      if ((await call(ctx, closePaneArgs(stale.pane_id))).ok) reclosed = stale.pane_id;
+      else {
+        opened.workers = stale;
+        continue;
+      }
+    }
     const of = step.of ? opened[step.of] : null;
     const args = paneOpenArgs(ctx, step.id, {
       placement: step.placement,
@@ -163,17 +199,25 @@ export async function openLayout(ctx, target, { call = herdr } = {}) {
     }
     opened[step.id] = pane;
     order.push(pane.pane_id);
+    added.push(step.id);
     // remembered as soon as there is a plan pane: a second press of the key a moment later finds it
     if (step.id === 'plan') writeRecord(ctx, target.graph, opened);
   }
   if (!failed) {
     writeRecord(ctx, target.graph, opened);
+    if (found) {
+      // the plan's tab comes into view, and its plan pane has the keys, as when it is shown; neither failing undoes the splits
+      if (found.tab_id) await call(ctx, focusTabArgs(found.tab_id));
+      await call(ctx, focusPaneArgs(found.pane_id));
+      return { ok: true, existing: false, panes: /** @type {any} */ (opened), tab: found.tab_id, added };
+    }
     // `--focus` makes the new tab the active one on the server, but a client that is attached keeps drawing the tab it had
     // (seen on Herdr 0.9.5): bringing it into view is its own call, and its failure leaves the layout open and no worse
     if (opened.plan.tab_id) await call(ctx, focusTabArgs(opened.plan.tab_id));
     return { ok: true, existing: false, panes: /** @type {any} */ (opened), tab: opened.plan.tab_id };
   }
-  // undo, last first; the plan pane is a tab's only pane at that point, and closing it closes the tab
+  // undo, last first: only what was opened here. A plan pane that was open before stays; a plan pane this opened is a tab's
+  // only pane at that point, and closing it closes the tab
   const undone = [];
   const stuck = [];
   let why = '';
@@ -185,16 +229,30 @@ export async function openLayout(ctx, target, { call = herdr } = {}) {
       why = herdrError(r);
     }
   }
-  if (stuck.length) {
-    // the record stays while a pane of it does: a second try shows the plan pane and does not pile up another layout
-    if (!stuck.includes(opened.plan?.pane_id)) removeRecord(ctx, target.graph);
-  } else removeRecord(ctx, target.graph);
-  return { ok: false, error: failed.error, step: failed.step.id, undone, stuck, ...(why ? { closeError: why } : {}) };
+  // the record names the plan pane, so it stays while that pane does: a second try shows the plan pane (or fills it in) and
+  // does not pile up another layout
+  if (!found && !stuck.includes(opened.plan?.pane_id)) removeRecord(ctx, target.graph);
+  return {
+    ok: false,
+    error: failed.error,
+    step: failed.step.id,
+    undone,
+    stuck,
+    ...(found ? { kept: found.pane_id } : {}),
+    ...(reclosed ? { reclosed } : {}),
+    ...(why ? { closeError: why } : {}),
+  };
 }
+
+const WHERE = { dispatch: 'the dispatcher top right', workers: 'the worker log bottom right' };
 
 /** What to tell the person about an openLayout answer, as lines. */
 export function layoutLines(graph, r) {
   if (r.ok && r.existing) return [`The layout for ${graph} is open already: showing its plan pane (${r.pane}).`];
+  if (r.ok && r.added)
+    return [
+      `The plan for ${graph} was open in tab ${r.tab} (${r.panes.plan.pane_id}) without all of the layout: opened beside it ${r.added.map((id) => `${WHERE[id]} (${r.panes[id].pane_id})`).join(' and ')}.`,
+    ];
   if (r.ok)
     return [
       `Opened the layout for ${graph} in tab ${r.tab}: the plan on the left (${r.panes.plan.pane_id}), the dispatcher top right (${r.panes.dispatch.pane_id}), the worker log bottom right (${r.panes.workers.pane_id}).`,
@@ -206,6 +264,8 @@ export function layoutLines(graph, r) {
     if (r.undone.length) lines.push(`It closed ${r.undone.join(', ')}.`);
   } else if (r.undone?.length) lines.push(`It closed what it had opened (${r.undone.join(', ')}), so nothing is left half open.`);
   else if (r.step) lines.push('Nothing was opened.');
+  if (r.reclosed) lines.push(`The worker log it had closed to open it again (${r.reclosed}) is gone: press the key again to get it back.`);
+  if (r.kept) lines.push(`The plan pane (${r.kept}) is open as it was.`);
   return lines;
 }
 

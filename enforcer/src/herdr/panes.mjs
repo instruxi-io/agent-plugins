@@ -22,7 +22,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASE_URL_VAR } from '../config.mjs';
 import { pidAlive } from '../lite-local.mjs';
-import { DISPATCHER_PANE_FILE, OPEN_THEN_VAR, openEnv, statusFilePath } from './context.mjs';
+import { DISPATCHER_PANE_FILE, OPEN_BASE_VAR, OPEN_CWD_VAR, OPEN_GRAPH_VAR, OPEN_LITE_VAR, OPEN_THEN_VAR, openEnv, statusFilePath } from './context.mjs';
 import { fireHerdr, herdr, openPane, releaseArgs, reportArgs, sequence, tokenArgs } from './herdr.mjs';
 import { PACKAGE_ROOT } from './manifest.mjs';
 import { chooseGraph, resolveTarget, savePick } from './resolve.mjs';
@@ -171,12 +171,14 @@ export const tailArgs = (target, { workersOnly = false } = {}) => [
 ];
 
 /**
- * The environment a pane's child gets: Herdr's, with GRAPH_ID taken out and, for the log pane, the server's address
- * (an address, never a key). Nothing secret is added.
+ * The environment a pane's child gets: Herdr's, with GRAPH_ID taken out, the values the pane was opened with (which plan,
+ * which server, the workspace's directory: the pane has read them, and they say nothing about the viewer or the tail it starts)
+ * taken out too and, for the log pane, the server's address (an address, never a key). Nothing secret is added.
  */
 export function childEnv(env, { server = null } = {}) {
   const e = { ...env };
   delete e.GRAPH_ID;
+  for (const v of [OPEN_GRAPH_VAR, OPEN_BASE_VAR, OPEN_LITE_VAR, OPEN_CWD_VAR, OPEN_THEN_VAR]) delete e[v];
   if (server) e[BASE_URL_VAR] = server;
   return e;
 }

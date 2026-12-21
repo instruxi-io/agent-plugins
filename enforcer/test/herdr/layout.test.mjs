@@ -50,10 +50,10 @@ Object.assign(process.env, {
   GOVERNOR_HOME: join(HOME, '.governor'),
 });
 const { herdrContext, statusFilePath } = await import('../../src/herdr/context.mjs');
-const { herdrEnv, paneOpenArgs, runHerdr } = await import('../../src/herdr/herdr.mjs');
+const { herdrEnv, openedPane, paneOpenArgs, runHerdr } = await import('../../src/herdr/herdr.mjs');
 const { actionMain } = await import('../../src/herdr/actions.mjs');
 const { LAYOUT, findOpenPlan, layoutAction, layoutLines, openLayout } = await import('../../src/herdr/layout.mjs');
-const { PANE_COMMANDS, pickPane, tailArgs } = await import('../../src/herdr/panes.mjs');
+const { PANE_COMMANDS, childEnv, pickPane, tailArgs } = await import('../../src/herdr/panes.mjs');
 const { ACTIONS } = await import('../../src/herdr/manifest.mjs');
 
 /**
@@ -390,9 +390,32 @@ test('a pane that came back under the same id (another terminal) is not the layo
   assert.equal(await findOpenPlan(s.ctx, GRAPH, { call: s.call }), null);
 });
 
-test('a plan pane opened the other way (the plan action or the picker) counts: its status file for the graph names it', { skip: SKIP }, async () => {
+/** What the plan key leaves: a tab with a plan pane, called Plan, and the status file its viewer keeps while it runs. */
+async function planKeyTab(s) {
+  const r = await s.call(s.ctx, [
+    'plugin',
+    'pane',
+    'open',
+    '--plugin',
+    'instruxi.graphwatch',
+    '--entrypoint',
+    'plan',
+    '--placement',
+    'tab',
+    '--workspace',
+    'w1',
+  ]);
+  assert.equal(r.ok, true, r.err);
+  const pane = /** @type {any} */ (openedPane(r.out));
+  writeFileSync(statusFilePath({ stateDir: s.stateDir, paneId: pane.pane_id }, GRAPH), '{}');
+  return pane;
+}
+const envFlags = (s) => ['--env', `ENFORCER_HERDR_GRAPH=${GRAPH}`, '--env', 'ENFORCER_HERDR_LITE=1', '--env', `ENFORCER_HERDR_CWD=${s.ws}`];
+const openCall = (e, where, ...more) => ['plugin', 'pane', 'open', '--plugin', 'instruxi.graphwatch', '--entrypoint', e, '--placement', where, ...more];
+
+test('a plan pane opened the other way (the plan action or the picker) is found by its status file for the graph', { skip: SKIP }, async () => {
   const s = scenario();
-  // the plan pane the plan action opened: a pane called Plan in its own tab, with the status file the viewer keeps
+  // the plan pane the plan action opened: a pane called Plan in its own tab
   const st = JSON.parse(readFileSync(s.herdrState, 'utf8'));
   st.panes.push({ pane_id: 'w1:p5', tab_id: 'w1:t2', terminal_id: 'term_5', workspace_id: 'w1', label: 'Plan' });
   st.next = 6;
@@ -403,18 +426,27 @@ test('a plan pane opened the other way (the plan action or the picker) counts: i
   writeFileSync(statusFilePath({ stateDir: s.stateDir, paneId: 'w1:p5' }, 'another-graph'), '{}');
   assert.equal(await findOpenPlan(s.ctx, GRAPH, { call: s.call }), null);
   writeFileSync(statusFilePath({ stateDir: s.stateDir, paneId: 'w1:p5' }, GRAPH), '{}');
-  assert.deepEqual(await findOpenPlan(s.ctx, GRAPH, { call: s.call }), { pane_id: 'w1:p5', tab_id: 'w1:t2', from: 'plan pane' });
-  const r = await run(s);
-  assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /open already: showing its plan pane \(w1:p5\)/);
-  assert.deepEqual(
-    doing(s.calls()),
-    [
-      ['tab', 'focus', 'w1:t2'],
-      ['plugin', 'pane', 'focus', 'w1:p5'],
-    ],
-    'it was shown, nothing opened',
-  );
+  assert.deepEqual(await findOpenPlan(s.ctx, GRAPH, { call: s.call }), {
+    pane_id: 'w1:p5',
+    terminal_id: 'term_5',
+    tab_id: 'w1:t2',
+    from: 'plan pane',
+    dispatch: null,
+    workers: null,
+  });
+  // a dispatcher or a log in another tab is not this plan's tab's
+  st.panes.push({ pane_id: 'w1:p6', tab_id: 'w1:t1', terminal_id: 'term_6', workspace_id: 'w1', label: 'Dispatcher' });
+  st.panes.push({ pane_id: 'w1:p7', tab_id: 'w1:t1', terminal_id: 'term_7', workspace_id: 'w1', label: 'Workers' });
+  writeFileSync(s.herdrState, JSON.stringify(st));
+  const found = await findOpenPlan(s.ctx, GRAPH, { call: s.call });
+  assert.deepEqual([found?.dispatch, found?.workers], [null, null]);
+  // in the same tab they are, and so is the log pane as a worker log
+  st.panes.find((p) => p.pane_id === 'w1:p6').tab_id = 'w1:t2';
+  st.panes.find((p) => p.pane_id === 'w1:p7').tab_id = 'w1:t2';
+  st.panes.find((p) => p.pane_id === 'w1:p7').label = 'Dispatcher and workers';
+  writeFileSync(s.herdrState, JSON.stringify(st));
+  const both = await findOpenPlan(s.ctx, GRAPH, { call: s.call });
+  assert.deepEqual([both?.dispatch?.pane_id, both?.workers?.pane_id], ['w1:p6', 'w1:p7']);
   // a pane in another workspace is not this workspace's
   const other = scenario();
   const so = JSON.parse(readFileSync(other.herdrState, 'utf8'));
@@ -422,6 +454,145 @@ test('a plan pane opened the other way (the plan action or the picker) counts: i
   writeFileSync(other.herdrState, JSON.stringify(so));
   writeFileSync(statusFilePath({ stateDir: other.stateDir, paneId: 'w2:p1' }, GRAPH), '{}');
   assert.equal(await findOpenPlan(other.ctx, GRAPH, { call: other.call }), null);
+});
+
+test('the plan was opened first (the plan key): the layout key opens the dispatcher and the log beside that plan pane, and says so; it never says the layout is open', {
+  skip: SKIP,
+}, async () => {
+  const s = scenario();
+  const plan = await planKeyTab(s); // w1:p2 in tab w1:t2, on its own
+  const setup = doing(s.calls()).length;
+  const r = await run(s);
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /open already/);
+  assert.match(
+    r.out,
+    /The plan for g-lay was open in tab w1:t2 \(w1:p2\) without all of the layout: opened beside it the dispatcher top right \(w1:p3\) and the worker log bottom right \(w1:p4\)\./,
+  );
+  assert.deepEqual(doing(s.calls()).slice(setup), [
+    // the splits of that plan pane, not a new tab, with the plan and server it was found for
+    openCall('dispatch', 'split', '--target-pane', 'w1:p2', '--direction', 'right', ...envFlags(s), '--no-focus'),
+    openCall('workers', 'split', '--target-pane', 'w1:p3', '--direction', 'down', ...envFlags(s), '--no-focus'),
+    // its tab comes into view and the plan pane has the keys
+    ['tab', 'focus', 'w1:t2'],
+    ['plugin', 'pane', 'focus', 'w1:p2'],
+  ]);
+  assert.deepEqual(
+    s.panes().map((p) => [p.pane_id, p.tab_id, p.label]),
+    [
+      ['w1:p1', 'w1:t1', null],
+      ['w1:p2', 'w1:t2', 'Plan'],
+      ['w1:p3', 'w1:t2', 'Dispatcher'],
+      ['w1:p4', 'w1:t2', 'Workers'],
+    ],
+  );
+  const rec = JSON.parse(readFileSync(join(s.stateDir, `layout.${GRAPH}.w1.json`), 'utf8'));
+  assert.deepEqual([rec.plan.pane_id, rec.dispatch.pane_id, rec.workers.pane_id, rec.tab_id], [plan.pane_id, 'w1:p3', 'w1:p4', 'w1:t2']);
+  // now it is the whole layout, and pressing the key again shows it and opens nothing
+  const before = s.panes().length;
+  const again = await run(s);
+  assert.match(again.out, /The layout for g-lay is open already: showing its plan pane \(w1:p2\)\./);
+  assert.equal(s.panes().length, before);
+  assertNoSecret(s);
+});
+
+test("the layout's dispatcher pane was closed (a preflight that stopped it): the key opens the dispatcher again right of the plan, and the log below it", {
+  skip: SKIP,
+}, async () => {
+  const s = scenario();
+  await run(s); // plan w1:p2, dispatcher w1:p3, workers w1:p4, all in tab w1:t2
+  assert.equal((await s.call(s.ctx, ['plugin', 'pane', 'close', 'w1:p3'])).ok, true);
+  const setup = doing(s.calls()).length;
+  const r = await run(s);
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /open already/);
+  assert.match(
+    r.out,
+    /The plan for g-lay was open in tab w1:t2 \(w1:p2\) without all of the layout: opened beside it the dispatcher top right \(w1:p5\) and the worker log bottom right \(w1:p6\)\./,
+  );
+  assert.deepEqual(doing(s.calls()).slice(setup), [
+    openCall('dispatch', 'split', '--target-pane', 'w1:p2', '--direction', 'right', ...envFlags(s), '--no-focus'),
+    // the log that had the right side to itself is closed and opened again below the dispatcher
+    ['plugin', 'pane', 'close', 'w1:p4'],
+    openCall('workers', 'split', '--target-pane', 'w1:p5', '--direction', 'down', ...envFlags(s), '--no-focus'),
+    ['tab', 'focus', 'w1:t2'],
+    ['plugin', 'pane', 'focus', 'w1:p2'],
+  ]);
+  assert.deepEqual(
+    s.panes().map((p) => [p.pane_id, p.tab_id, p.label]),
+    [
+      ['w1:p1', 'w1:t1', null],
+      ['w1:p2', 'w1:t2', 'Plan'],
+      ['w1:p5', 'w1:t2', 'Dispatcher'],
+      ['w1:p6', 'w1:t2', 'Workers'],
+    ],
+  );
+  const rec = JSON.parse(readFileSync(join(s.stateDir, `layout.${GRAPH}.w1.json`), 'utf8'));
+  assert.deepEqual([rec.plan.pane_id, rec.dispatch.pane_id, rec.workers.pane_id], ['w1:p2', 'w1:p5', 'w1:p6']);
+  // when Herdr will not close the log, it stays where it is, and the dispatcher is still opened
+  const t = scenario();
+  await run(t);
+  await t.call(t.ctx, ['plugin', 'pane', 'close', 'w1:p3']);
+  t.env.FAKE_HERDR_FAIL = 'close:w1:p4';
+  const kept = await run(t);
+  assert.equal(kept.code, 0, kept.out);
+  assert.match(kept.out, /opened beside it the dispatcher top right \(w1:p5\)\./);
+  assert.deepEqual(
+    t.panes().map((p) => [p.pane_id, p.label]),
+    [
+      ['w1:p1', null],
+      ['w1:p2', 'Plan'],
+      ['w1:p4', 'Workers'],
+      ['w1:p5', 'Dispatcher'],
+    ],
+  );
+});
+
+test("only the layout's log pane was closed: the key opens it again below the dispatcher, and touches nothing else", { skip: SKIP }, async () => {
+  const s = scenario();
+  await run(s);
+  assert.equal((await s.call(s.ctx, ['plugin', 'pane', 'close', 'w1:p4'])).ok, true);
+  const setup = doing(s.calls()).length;
+  const r = await run(s);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /opened beside it the worker log bottom right \(w1:p5\)\./);
+  assert.deepEqual(doing(s.calls()).slice(setup), [
+    openCall('workers', 'split', '--target-pane', 'w1:p3', '--direction', 'down', ...envFlags(s), '--no-focus'),
+    ['tab', 'focus', 'w1:t2'],
+    ['plugin', 'pane', 'focus', 'w1:p2'],
+  ]);
+});
+
+test('a step Herdr refuses while the plan pane was open already: what this opened is closed again, and the plan pane stays', { skip: SKIP }, async () => {
+  const one = scenario();
+  const plan = await planKeyTab(one);
+  one.env.FAKE_HERDR_FAIL = 'open:dispatch';
+  const a = await run(one);
+  assert.equal(a.code, 1);
+  assert.match(a.out, /did not open: Herdr would not open the dispatcher pane/);
+  assert.match(a.out, /Nothing was opened\./);
+  assert.match(a.out, new RegExp(`The plan pane \\(${plan.pane_id}\\) is open as it was\\.`));
+  assert.deepEqual(
+    one.panes().map((p) => p.pane_id),
+    ['w1:p1', plan.pane_id],
+  );
+  const two = scenario();
+  await planKeyTab(two);
+  two.env.FAKE_HERDR_FAIL = 'open:workers';
+  const b = await run(two);
+  assert.equal(b.code, 1);
+  assert.match(b.out, /Herdr would not open the worker log pane/);
+  assert.match(b.out, /It closed what it had opened \(w1:p3\), so nothing is left half open\./);
+  assert.match(b.out, /The plan pane \(w1:p2\) is open as it was\./);
+  assert.deepEqual(
+    two.panes().map((p) => p.pane_id),
+    ['w1:p1', 'w1:p2'],
+  );
+  // and the next press, with Herdr well again, fills it in
+  delete two.env.FAKE_HERDR_FAIL;
+  const c = await run(two);
+  assert.equal(c.code, 0, c.out);
+  assert.equal(two.panes().filter((p) => p.tab_id === 'w1:t2').length, 3);
 });
 
 test('a layout for another graph in this workspace does not stop this one; and Herdr that cannot list panes does not stop it either', {
@@ -638,7 +809,7 @@ test('the workers pane follows the workers only; the log pane on its own still f
     ['workers', '--workers-only'],
     ['log', '--workers'],
   ]) {
-    const env = { ...s.env, ENFORCER_HERDR_GRAPH: GRAPH, ENFORCER_HERDR_LITE: '1' };
+    const env = { ...s.env, ENFORCER_HERDR_GRAPH: GRAPH, ENFORCER_HERDR_LITE: '1', ENFORCER_HERDR_CWD: s.ws, GRAPH_ID: 'not-this-one' };
     const seen = [];
     const io = Object.assign(new PassThrough(), { stdout: new PassThrough(), signals: new PassThrough() });
     const spawnImpl = (cmd, args, o) => {
@@ -651,7 +822,27 @@ test('the workers pane follows the workers only; the log pane on its own still f
     assert.equal(seen.length, 1);
     assert.deepEqual(seen[0].args.slice(-3), ['tail', GRAPH, want]);
     assert.ok(!JSON.stringify(seen[0].env).includes(TOKEN), 'no key in what the tail is given');
+    // what the pane was opened with is the pane's to read, not its child's: the plan, the server and the directory stay out of it
+    for (const k of Object.keys(seen[0].env)) assert.ok(!k.startsWith('ENFORCER_HERDR_') && k !== 'GRAPH_ID', `${k} is in the tail's environment`);
+    assert.equal(seen[0].env.HERDR_ENV, '1', 'what Herdr gave the pane still reaches it');
   }
+});
+
+test("a pane's children do not inherit the values the pane was opened with", { skip: SKIP }, () => {
+  const env = {
+    PATH: '/bin',
+    HERDR_ENV: '1',
+    HERDR_PANE_ID: 'w1:p3',
+    GRAPH_ID: 'g',
+    ENFORCER_HERDR_GRAPH: 'g',
+    ENFORCER_HERDR_BASE: 'http://x',
+    ENFORCER_HERDR_LITE: '1',
+    ENFORCER_HERDR_CWD: '/ws',
+    ENFORCER_HERDR_THEN: 'layout',
+  };
+  assert.deepEqual(childEnv(env), { PATH: '/bin', HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p3' });
+  assert.equal(childEnv(env, { server: 'http://y' }).ENFORCER_BASE_URL, 'http://y', "the log's server is its own address");
+  assert.equal(env.ENFORCER_HERDR_CWD, '/ws', "the pane's own environment is not changed");
 });
 
 // ---- what the context says
