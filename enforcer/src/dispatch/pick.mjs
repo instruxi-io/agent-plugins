@@ -48,7 +48,7 @@ function rowCounts(g) {
   };
 }
 
-/** One row of the list: {id, name, slug, lifecycle, epoch, state, left, total, updated}. */
+/** One row of the list: {id, name, slug, lifecycle, epoch, state, left, total, needs_you, updated}. needs_you is null when the counts are not known. */
 export function graphRow(g, counts) {
   const c = counts || { total: Number(g.node_count ?? 0), left: null, running: 0, ready: 0, needsYou: 0 };
   const lifecycle = g.lifecycle || 'terminal';
@@ -68,6 +68,7 @@ export function graphRow(g, counts) {
     state,
     left: c.left,
     total: c.total,
+    needs_you: counts ? c.needsYou : null,
     updated: g.updated_at || g.created_at || '',
   };
 }

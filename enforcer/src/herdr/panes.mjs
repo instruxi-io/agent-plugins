@@ -1,0 +1,438 @@
+// The commands Herdr runs in this plugin's panes (`enforcer herdr pane <name>`, plan WP1.2), under the rules of plan
+// section 5.6:
+//   - never exit at once on an error: a pane whose command exits closes at once and takes its output with it, so print
+//     what is wrong and the fix, then wait for a key;
+//   - never put a key in the environment or on a command line: graphwatch is given the Lite app's token FILE
+//     (--api-key-file), and this process never reads the key;
+//   - call Herdr only through HERDR_BIN_PATH, with a timeout, and carry on when it fails (herdr.mjs);
+//   - nothing Herdr-specific unless HERDR_ENV=1;
+//   - SIGHUP (closing the pane, or stopping Herdr: twice, tens of milliseconds apart) means stop now; SIGINT is passed on.
+//
+//   plan       graphwatch --graph <id> --base <server> --stay --layout auto --status-file <state dir>/<graph>.json
+//              [--api-key-file <Lite token file>], as a child that owns the terminal. While it runs, and no dispatcher pane
+//              reports for the same graph, this pane reports the plan to the sidebar from the status file
+//              (pane report-agent with its own HERDR_PANE_ID), and releases the report when it exits.
+//   needs-you  graphwatch attend <graph>, in a popup.
+//   log        enforcer dispatch tail <graph> --workers.
+//   pick       the plans on the hosted service and on the local Lite app; choosing one opens the plan pane.
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { BASE_URL_VAR } from '../config.mjs';
+import { pidAlive } from '../lite-local.mjs';
+import { DISPATCHER_PANE_FILE, OPEN_BASE_VAR, OPEN_GRAPH_VAR, OPEN_LITE_VAR, statusFilePath } from './context.mjs';
+import { herdr, openPane, releaseArgs, reportArgs, sequence } from './herdr.mjs';
+import { PACKAGE_ROOT } from './manifest.mjs';
+import { chooseGraph, resolveTarget, savePick } from './resolve.mjs';
+
+/** The oldest graphwatch the panes work with: --status-file, --layout auto, small panes and SIGHUP (v0.13.0). */
+export const MIN_GRAPHWATCH = [0, 13, 0];
+export const GRAPHWATCH_RELEASES = 'https://github.com/instruxi-io/graphwatch/releases';
+const VERSION_TIMEOUT_MS = 5000;
+/** How often the status file is read, and the least time between two reports. */
+export const REPORT_EVERY_MS = 1000;
+export const REPORT_GAP_MS = 2000;
+/** How long a child has after SIGHUP before it is killed. */
+const HANGUP_GRACE_MS = 3000;
+
+// ---- hang-up
+
+/** While above zero, a SIGHUP does not end this process at once: a child is being stopped, or a report released. */
+export const hangupGuard = { n: 0 };
+
+/**
+ * One SIGHUP subscription for the life of a pane command (Herdr sends SIGHUP twice when a pane closes). Unguarded, a
+ * SIGHUP ends the process now, with 0; guarded (runChild, the report's release), the code doing the stopping finishes
+ * first, and a second SIGHUP cannot cut it short.
+ */
+export function keepHangup(signals = process, exit = (c) => process.exit(c)) {
+  signals.on('SIGHUP', () => {
+    if (hangupGuard.n <= 0) exit(0);
+  });
+}
+
+// ---- waiting for a key
+
+/**
+ * Wait for one key (raw mode on a terminal, restored after), the end of input, or SIGHUP. Resolves 'key', 'end' or
+ * 'hangup'.
+ */
+export function waitForKey({ stdin = process.stdin, signals = process } = {}) {
+  return new Promise((resolve) => {
+    const tty = !!stdin.isTTY;
+    const wasRaw = !!stdin.isRaw;
+    const done = (why) => {
+      stdin.off('data', onData);
+      stdin.off('end', onEnd);
+      signals.off('SIGHUP', onHup);
+      if (tty) {
+        try {
+          stdin.setRawMode?.(wasRaw);
+        } catch {}
+      }
+      stdin.pause();
+      resolve(why);
+    };
+    const onData = () => done('key');
+    const onEnd = () => done('end');
+    const onHup = () => done('hangup');
+    if (tty) {
+      try {
+        stdin.setRawMode?.(true);
+      } catch {}
+    }
+    stdin.on('data', onData);
+    stdin.on('end', onEnd);
+    signals.on('SIGHUP', onHup);
+    stdin.resume();
+  });
+}
+
+/** Print what is wrong and how to fix it, then wait for a key (a pane that closes at once loses its message). Exit 1. */
+export async function problem(io, lines) {
+  const out = io.stdout || process.stdout;
+  out.write(`\n${lines.filter(Boolean).join('\n')}\n\nPress any key to close this pane.\n`);
+  await waitForKey(io);
+  return 1;
+}
+
+// ---- graphwatch
+
+/** [major, minor, patch] from a `graphwatch --version` line, or null (a build from source says "dev"). */
+export function parseVersion(text) {
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(text || ''));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+const atLeast = (v, min) => {
+  for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
+  return true;
+};
+
+/**
+ * Whether the graphwatch on PATH can run the panes: {ok, version, problem}. A release is compared with MIN_GRAPHWATCH; a
+ * build that names no version is accepted when its help lists --status-file (what v0.13.0 added).
+ */
+export function checkGraphwatch({ env = process.env, run = spawnSync } = {}) {
+  const fix = `Install graphwatch v${MIN_GRAPHWATCH.join('.')} or later from ${GRAPHWATCH_RELEASES} and put it on the PATH Herdr's panes get.`;
+  const r = run('graphwatch', ['--version'], { encoding: 'utf8', timeout: VERSION_TIMEOUT_MS, env, windowsHide: true });
+  if (r.error) {
+    const why = /** @type {any} */ (r.error).code === 'ENOENT' ? 'graphwatch is not on PATH' : `graphwatch --version failed: ${r.error.message}`;
+    return { ok: false, version: null, problem: [why, fix] };
+  }
+  const text = `${r.stdout || ''}${r.stderr || ''}`.trim();
+  const v = parseVersion(text);
+  if (v) {
+    if (atLeast(v, MIN_GRAPHWATCH)) return { ok: true, version: v.join('.'), problem: null };
+    return { ok: false, version: v.join('.'), problem: [`graphwatch ${v.join('.')} is too old for this pane (it needs ${MIN_GRAPHWATCH.join('.')}).`, fix] };
+  }
+  const h = run('graphwatch', ['--help'], { encoding: 'utf8', timeout: VERSION_TIMEOUT_MS, env, windowsHide: true });
+  if (/status-file/.test(`${h.stdout || ''}${h.stderr || ''}`)) return { ok: true, version: text || 'unknown', problem: null };
+  return { ok: false, version: text || null, problem: [`graphwatch (${text || 'no version'}) has no --status-file: it is older than this pane needs.`, fix] };
+}
+
+/** The plan pane's graphwatch arguments. The key goes as the path of the Lite app's token file, never as a value. */
+export function planArgs(target, statusFile) {
+  return [
+    '--graph',
+    target.graph,
+    '--base',
+    target.server,
+    '--stay',
+    '--layout',
+    'auto',
+    ...(statusFile ? ['--status-file', statusFile] : []),
+    ...(target.tokenFile ? ['--api-key-file', target.tokenFile] : []),
+  ];
+}
+
+/** The needs-you pane's graphwatch arguments: flags first, the graph last. */
+export const attendArgs = (target) => ['attend', '--base', target.server, ...(target.tokenFile ? ['--api-key-file', target.tokenFile] : []), target.graph];
+
+/** The log pane's command: this package's own CLI, so the tail is the same version as the glue. */
+export const tailArgs = (target) => [join(PACKAGE_ROOT, 'bin', 'enforcer'), 'dispatch', 'tail', target.graph, '--workers'];
+
+/**
+ * The environment a pane's child gets: Herdr's, with GRAPH_ID taken out and, for the log pane, the server's address
+ * (an address, never a key). Nothing secret is added.
+ */
+export function childEnv(env, { server = null } = {}) {
+  const e = { ...env };
+  delete e.GRAPH_ID;
+  if (server) e[BASE_URL_VAR] = server;
+  return e;
+}
+
+// ---- running a child that owns the terminal
+
+/**
+ * Run `cmd args` with this terminal, until it exits. SIGHUP and SIGTERM are passed on (stop now; it is killed when it
+ * has not gone after a grace period), SIGINT once (the terminal sends Ctrl-C to it as well). `onSignal(sig)` is told.
+ * Resolves {code, signal, hungUp}.
+ */
+export function runChild(cmd, args, { env = process.env, cwd = undefined, signals = process, spawnImpl = spawn, onSignal = (_s) => {} } = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawnImpl(cmd, args, { stdio: 'inherit', env, cwd });
+    } catch (e) {
+      resolve({ code: null, signal: null, hungUp: false, error: /** @type {Error} */ (e).message });
+      return;
+    }
+    let hungUp = false;
+    let interrupted = false;
+    let killTimer = null;
+    const pass = (sig) => {
+      try {
+        child.kill(sig);
+      } catch {}
+    };
+    const onHup = () => {
+      hungUp = true;
+      onSignal('SIGHUP');
+      pass('SIGHUP');
+      if (!killTimer) {
+        killTimer = /** @type {any} */ (setTimeout)(() => pass('SIGKILL'), HANGUP_GRACE_MS);
+        killTimer.unref?.();
+      }
+    };
+    const onTerm = () => {
+      hungUp = true;
+      onSignal('SIGTERM');
+      pass('SIGTERM');
+    };
+    const onInt = () => {
+      onSignal('SIGINT');
+      if (!interrupted) pass('SIGINT');
+      interrupted = true;
+    };
+    hangupGuard.n++;
+    signals.on('SIGHUP', onHup);
+    signals.on('SIGTERM', onTerm);
+    signals.on('SIGINT', onInt);
+    const end = (r) => {
+      hangupGuard.n--;
+      signals.off('SIGHUP', onHup);
+      signals.off('SIGTERM', onTerm);
+      signals.off('SIGINT', onInt);
+      if (killTimer) clearTimeout(killTimer);
+      resolve({ ...r, hungUp });
+    };
+    child.on('error', (e) => end({ code: null, signal: null, error: e.message }));
+    child.on('exit', (code, signal) => end({ code, signal, error: null }));
+  });
+}
+
+// ---- the sidebar report
+
+/**
+ * What the sidebar says for a status file's content: {state, message}, or null when the viewer has stopped (the report
+ * is released). blocked when something needs a person, working when something runs, idle otherwise; unknown while the
+ * server does not answer.
+ */
+export function reportFor(s) {
+  if (!s || typeof s !== 'object' || s.state === 'stopped') return null;
+  const n = Number(s.needs_you) || 0;
+  const running = Number(s.running) || 0;
+  const done = Number(s.done) || 0;
+  const total = Number(s.total) || 0;
+  const message = `${n} need${n === 1 ? 's' : ''} you, ${running} running, ${done} of ${total} done`;
+  if (s.state === 'offline') return { state: 'unknown', message: `server not answering; ${message}` };
+  if (n > 0) return { state: 'blocked', message };
+  if (running > 0) return { state: 'working', message };
+  return { state: 'idle', message };
+}
+
+/** Whether a dispatcher pane reports for this graph (plan WP2.2: its pane file names a live process and another pane). */
+export function dispatcherPaneLive(stateDir, ownPane, { alive = pidAlive } = {}) {
+  try {
+    const j = JSON.parse(readFileSync(join(stateDir, DISPATCHER_PANE_FILE), 'utf8'));
+    return Number.isInteger(j?.pid) && alive(j.pid) && j.pane_id !== ownPane;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Report the plan to the sidebar from the status file, from this pane, while the viewer runs. Reports when what it says
+ * changes, at most once every REPORT_GAP_MS; failures are ignored. Stands back (and releases what it reported) while a
+ * dispatcher pane reports for the same graph. stop() releases the report. Returns {tick, stop}.
+ */
+export function startReporter({
+  ctx,
+  statusFile,
+  dispatcherReports = () => false,
+  call = herdr,
+  everyMs = REPORT_EVERY_MS,
+  gapMs = REPORT_GAP_MS,
+  now = Date.now,
+}) {
+  const seq = sequence(now);
+  let last = ''; // what was last reported, as text
+  let lastAt = 0;
+  let holding = false; // a report was sent and not released
+  let busy = Promise.resolve();
+  let stopped = false;
+  const release = async () => {
+    if (!holding) return;
+    holding = false;
+    last = '';
+    await call(ctx, releaseArgs(ctx, { seq: seq() }));
+  };
+  const step = async () => {
+    if (stopped) return;
+    if (dispatcherReports()) return release();
+    let s = null;
+    try {
+      s = JSON.parse(readFileSync(statusFile, 'utf8'));
+    } catch {
+      return; // not written yet
+    }
+    const r = reportFor(s);
+    if (!r) return release();
+    const text = `${r.state}\n${r.message}`;
+    if (text === last || now() - lastAt < gapMs) return;
+    last = text;
+    lastAt = now();
+    holding = true;
+    const a = await call(ctx, reportArgs(ctx, { ...r, seq: seq() }));
+    if (!a.ok) last = ''; // try again on the next tick
+  };
+  const tick = () => (busy = busy.then(step, step));
+  const timer = /** @type {any} */ (setInterval)(tick, everyMs);
+  timer.unref?.();
+  return {
+    tick,
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      await busy.catch(() => {});
+      await release();
+    },
+  };
+}
+
+// ---- the panes
+
+/**
+ * The graph and server for a pane: the order of resolve.mjs, then the picker when none says. Returns the target, or
+ * {code} when the person was told why there is none (and has pressed a key).
+ */
+async function targetFor(ctx, { argv, env, io, fetchImpl, pickImpl }) {
+  let choice = chooseGraph(ctx, { argv, env });
+  if (!choice) {
+    const { pickPlan } = await import('./pick.mjs');
+    const picked = await (pickImpl || pickPlan)(ctx, { env, io, fetchImpl });
+    if (picked.code !== undefined) return { code: picked.code };
+    choice = { graph: picked.graph, base: picked.server, lite: picked.lite, from: 'picked' };
+    savePick(ctx, { graph: choice.graph, base: choice.lite ? null : choice.base, lite: choice.lite });
+  }
+  const t = await resolveTarget(ctx, choice, { env, fetchImpl });
+  if (t.error || !t.server)
+    return {
+      code: await problem(io, [
+        `Graph Watch cannot reach the server for graph ${t.graph}: ${t.error || 'no server resolved'}.`,
+        t.lite || choice.lite
+          ? 'Start the Graph Watch Lite app on this machine, then open this pane again.'
+          : `Check the base_url in ${choice.from.endsWith('.json') ? choice.from : '.enforcer/graph.json'}, or run: enforcer where ${t.graph}`,
+      ]),
+    };
+  return t;
+}
+
+const exitCode = (r) => r.code ?? r.signal;
+
+/** `enforcer herdr pane plan`. */
+export async function planPane(
+  ctx,
+  { argv = [], env = process.env, io = process, fetchImpl = globalThis.fetch, spawnImpl = spawn, run = spawnSync, call = herdr, pickImpl = null } = {},
+) {
+  const t = await targetFor(ctx, { argv, env, io, fetchImpl, pickImpl });
+  if ('code' in t) return t.code;
+  const gw = checkGraphwatch({ env, run });
+  if (!gw.ok) return problem(io, gw.problem);
+  const statusFile = ctx.inHerdr ? statusFilePath(ctx, t.graph) : null;
+  if (statusFile) {
+    try {
+      mkdirSync(/** @type {string} */ (ctx.stateDir), { recursive: true });
+      rmSync(statusFile, { force: true }); // a file left by an earlier viewer says nothing about this one
+    } catch {}
+  }
+  let reporter = null;
+  hangupGuard.n++;
+  if (statusFile && ctx.paneId) {
+    const { dispatchDir } = await import('../dispatch/server.mjs');
+    const dir = dispatchDir(t.graph, childEnv(env, { server: t.server }));
+    reporter = startReporter({ ctx, statusFile, call, dispatcherReports: () => dispatcherPaneLive(dir, ctx.paneId) });
+  }
+  const r = await runChild('graphwatch', planArgs(t, statusFile), {
+    env: childEnv(env),
+    cwd: ctx.workspaceCwd || undefined,
+    signals: io.signals || process,
+    spawnImpl,
+  });
+  try {
+    if (reporter) await reporter.stop();
+  } finally {
+    hangupGuard.n--;
+  }
+  if (r.hungUp) return r.code ?? 0;
+  if (r.error) return problem(io, [`Could not start graphwatch: ${r.error}`]);
+  if (r.code !== 0) return problem(io, [`graphwatch exited with ${exitCode(r)}. What it printed is above.`]);
+  return 0;
+}
+
+/** `enforcer herdr pane needs-you`: graphwatch attend, in the popup. */
+export async function needsYouPane(
+  ctx,
+  { argv = [], env = process.env, io = process, fetchImpl = globalThis.fetch, spawnImpl = spawn, run = spawnSync, pickImpl = null } = {},
+) {
+  const t = await targetFor(ctx, { argv, env, io, fetchImpl, pickImpl });
+  if ('code' in t) return t.code;
+  const gw = checkGraphwatch({ env, run });
+  if (!gw.ok) return problem(io, gw.problem);
+  const r = await runChild('graphwatch', attendArgs(t), { env: childEnv(env), cwd: ctx.workspaceCwd || undefined, signals: io.signals || process, spawnImpl });
+  if (r.hungUp) return r.code ?? 0;
+  if (r.error) return problem(io, [`Could not start graphwatch: ${r.error}`]);
+  if (r.code !== 0) return problem(io, [`graphwatch attend exited with ${exitCode(r)}. What it printed is above.`]);
+  return 0;
+}
+
+/** `enforcer herdr pane log`: enforcer dispatch tail <graph> --workers. */
+export async function logPane(ctx, { argv = [], env = process.env, io = process, fetchImpl = globalThis.fetch, spawnImpl = spawn, pickImpl = null } = {}) {
+  const t = await targetFor(ctx, { argv, env, io, fetchImpl, pickImpl });
+  if ('code' in t) return t.code;
+  const r = await runChild(process.execPath, tailArgs(t), {
+    env: childEnv(env, { server: t.server }),
+    cwd: ctx.workspaceCwd || undefined,
+    signals: io.signals || process,
+    spawnImpl,
+  });
+  if (r.hungUp) return r.code ?? 0;
+  if (r.error) return problem(io, [`Could not start the log: ${r.error}`]);
+  if (r.code !== 0) return problem(io, [`enforcer dispatch tail exited with ${exitCode(r)}. What it printed is above.`]);
+  return 0;
+}
+
+/**
+ * `enforcer herdr pane pick`: choose a plan, remember it for the workspace, and open the plan pane for it. When Herdr
+ * does not open the plan pane, the plan is shown here instead.
+ */
+export async function pickPane(
+  ctx,
+  { env = process.env, io = process, fetchImpl = globalThis.fetch, spawnImpl = spawn, run = spawnSync, call = herdr, pickImpl = null } = {},
+) {
+  const { pickPlan } = await import('./pick.mjs');
+  const picked = await (pickImpl || pickPlan)(ctx, { env, io, fetchImpl });
+  if (picked.code !== undefined) return picked.code;
+  savePick(ctx, { graph: picked.graph, base: picked.lite ? null : picked.server, lite: picked.lite });
+  const values = { [OPEN_GRAPH_VAR]: picked.graph, ...(picked.lite ? { [OPEN_LITE_VAR]: '1' } : { [OPEN_BASE_VAR]: picked.server }) };
+  if (ctx.inHerdr) {
+    const r = await openPane(ctx, 'plan', { env: values }, { call });
+    if (r.ok) return 0;
+    (io.stdout || process.stdout).write(`Herdr did not open the plan pane (${(r.err || '').trim() || 'no answer'}); showing the plan here.\n`);
+  }
+  const argv = ['--graph', picked.graph, ...(picked.lite ? ['--lite'] : ['--base', picked.server])];
+  return planPane(ctx, { argv, env, io, fetchImpl, spawnImpl, run, call });
+}
+
+export const PANE_COMMANDS = { plan: planPane, 'needs-you': needsYouPane, log: logPane, pick: pickPane };
