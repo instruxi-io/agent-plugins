@@ -27,7 +27,11 @@ const CLAUDE = join(ROOT, 'test', 'fixtures', 'server-e2e', 'stand-in-claude.mjs
 const KEY = `env3_${'q'.repeat(20)}NEVERSHOWN${'z'.repeat(13)}`;
 chmodSync(CLAUDE, 0o755);
 
-const { dispatcherCounts, herdrNotifier, readPaneFile, removePaneFile, writePaneFile, dispatchPane } = await import('../../src/herdr/dispatch-pane.mjs');
+const { dispatcherCounts, dispatcherFlags, herdrNotifier, readPaneFile, removePaneFile, writePaneFile, dispatchPane } = await import(
+  '../../src/herdr/dispatch-pane.mjs'
+);
+const { Dispatcher, defaultArgs } = await import('../../src/dispatch/run.mjs');
+const { APIError } = await import('../../src/dispatch/api.mjs');
 const { dispatcherPaneLive, reportFor, startReporter } = await import('../../src/herdr/panes.mjs');
 const { paneOpenArgs, herdrEnv } = await import('../../src/herdr/herdr.mjs');
 const { actionMain } = await import('../../src/herdr/actions.mjs');
@@ -627,4 +631,136 @@ test('in process: a held plan is followed, and when the followed dispatcher ends
   stdin.write('x');
   assert.equal(await done, 0);
   assert.match(printed, /another dispatcher holds g-held/);
+});
+
+test('the pane passes the dispatcher flags it was opened with, and only those', { skip: SKIP, timeout: 30_000 }, async (t) => {
+  assert.deepEqual(dispatcherFlags([]), []);
+  assert.deepEqual(
+    dispatcherFlags([
+      '--graph',
+      'g',
+      '--base',
+      'http://x',
+      '--lite',
+      '--workers',
+      '2',
+      '--allow-lint-warnings',
+      '--takeover',
+      '--dry-run',
+      '--model',
+      '--agent',
+      'a-1',
+      '--context',
+      'off',
+    ]),
+    ['--workers', '2', '--allow-lint-warnings', '--agent', 'a-1', '--context', 'off'],
+    "the graph and server are the pane's own, --takeover and --dry-run are never passed, a value flag without a value is dropped",
+  );
+  const srv = await standIn(t);
+  const s = setup(srv, 'g-flags');
+  const { herdrContext } = await import('../../src/herdr/context.mjs');
+  const stdout = new PassThrough();
+  const stdin = new PassThrough();
+  let printed = '';
+  stdout.on('data', (d) => (printed += d));
+  let started = null;
+  const done = dispatchPane(herdrContext(s.env), {
+    argv: ['--workers', '2', '--allow-lint-warnings'],
+    env: { ...s.env },
+    io: { stdout, stdin, signals: new EventEmitter() },
+    startImpl: async (argv) => {
+      started = argv;
+      return 0;
+    },
+  });
+  await waitFor('the pane says the dispatcher stopped', () => printed.includes('Press any key'), 10_000);
+  assert.deepEqual(started, ['g-flags', '--foreground', '--attend', '--workers', '2', '--allow-lint-warnings']);
+  stdin.write('x');
+  assert.equal(await done, 0);
+});
+
+test('a drain asked for with the stop action leaves no stop file behind once the dispatcher has ended', { skip: SKIP, timeout: 30_000 }, async (t) => {
+  const srv = await standIn(t);
+  const s = setup(srv, 'g-stopfile');
+  const { herdrContext } = await import('../../src/herdr/context.mjs');
+  const stdout = new PassThrough();
+  const stdin = new PassThrough();
+  let printed = '';
+  stdout.on('data', (d) => (printed += d));
+  const done = dispatchPane(herdrContext(s.env), {
+    env: { ...s.env },
+    io: { stdout, stdin, signals: new EventEmitter() },
+    // a dispatcher that started, was asked to drain (the stop action's file), and ended
+    startImpl: async (_argv, _e, { hooks }) => {
+      hooks.started({ workers: new Map(), lastNodes: [], attentionOpen: 0, say: () => {}, rescueState: () => ({}) });
+      writeFileSync(join(s.state, 'STOP'), '');
+      return 0;
+    },
+  });
+  await waitFor('the pane says the dispatcher stopped', () => printed.includes('Press any key'), 10_000);
+  assert.ok(!existsSync(join(s.state, 'STOP')), 'the stop file is gone');
+  assert.ok(!existsSync(join(s.state, 'herdr-pane.json')));
+  stdin.write('x');
+  assert.equal(await done, 0);
+});
+
+test("a pass does not wait for the host's notifications (one at a time, in order); a failed read keeps the count", {
+  skip: SKIP,
+  timeout: 30_000,
+}, async () => {
+  const state = mkdtempSync(join(tmpdir(), 'enf-dnotice-'));
+  const gate = (key) => ({ id: `id-${key}`, key, type: 'gate', status: 'active', epoch: 1, title: key, data: {} });
+  const gates = [gate('gate-a'), gate('gate-b')];
+  let failRead = false;
+  const api = {
+    async frontier() {
+      if (failRead) throw new APIError(503, 'down');
+      return gates;
+    },
+    async reviewOpen() {
+      return [];
+    },
+  };
+  const args = defaultArgs({ graph: 'g', stateDir: state, stopFile: join(state, 'STOP'), repoRoot: join(state, 'none'), noLease: true, attend: true });
+  const events = [];
+  let release;
+  const slow = new Promise((r) => (release = r));
+  const hooks = {
+    notify: async (title) => {
+      events.push(`start ${title}`);
+      if (title.includes('gate')) await slow; // Herdr taking its whole timeout
+      events.push(`end ${title}`);
+    },
+  };
+  const d = new Dispatcher(api, args, () => {}, api, hooks);
+  const t0 = Date.now();
+  assert.equal(await d.attention(gates, gates), 2);
+  assert.ok(Date.now() - t0 < 2000, 'the pass came back while the first notification was still out');
+  await until(() => events.length >= 1, 5000);
+  assert.deepEqual(events, ['start Enforcer: gate needs you'], 'the second notification waits for the first: one at a time');
+  assert.equal(d.attentionOpen, 2);
+  release();
+  await d.notices;
+  assert.deepEqual(events, [
+    'start Enforcer: gate needs you',
+    'end Enforcer: gate needs you',
+    'start Enforcer: gate needs you',
+    'end Enforcer: gate needs you',
+  ]);
+  // a hook that throws changes nothing, and the next one still goes out
+  d.hooks.notify = async () => {
+    throw new Error('herdr is gone');
+  };
+  d.notify('t', 'b');
+  let later = false;
+  d.hooks.notify = async () => {
+    later = true;
+  };
+  d.notify('t2', 'b2');
+  await d.notices;
+  assert.ok(later);
+  // the plan could not be read this pass: the sidebar's count is what the last pass found, not zero
+  failRead = true;
+  assert.equal(await d.attention(gates, null), 0);
+  assert.equal(d.attentionOpen, 2, 'unchanged by a pass that could not read the plan');
 });

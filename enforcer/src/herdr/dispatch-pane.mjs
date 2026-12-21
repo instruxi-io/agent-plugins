@@ -40,6 +40,26 @@ export const RESCUE_SCRIPT = join(PACKAGE_ROOT, 'src', 'herdr', 'rescue.mjs');
 export const FOLLOW_POLL_MS = 2000;
 export const FOLLOW_MISSES = 2;
 
+// ---- dispatcher flags
+
+const DISPATCH_VALUE_FLAGS = ['--workers', '--model', '--repo-root', '--worker-rules', '--context', '--agent'];
+const DISPATCH_SWITCHES = ['--allow-lint-warnings', '--allow-browser-signin', '--allow-missing-ci-secrets'];
+
+/**
+ * The dispatcher flags the pane was opened with (`enforcer herdr pane dispatch --workers 2 --allow-lint-warnings`), as
+ * `enforcer dispatch` takes them, and no others: not the graph or server (the pane's own values), not --takeover or
+ * --dry-run. A value flag without a value is dropped, and none of them carries a key.
+ */
+export function dispatcherFlags(argv = []) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (DISPATCH_SWITCHES.includes(a)) out.push(a);
+    else if (DISPATCH_VALUE_FLAGS.includes(a) && argv[i + 1] && !argv[i + 1].startsWith('--')) out.push(a, argv[++i]);
+  }
+  return out;
+}
+
 // ---- herdr-pane.json
 
 /** Write `<dir>/herdr-pane.json` as {pane_id, pid}, atomically. False when it cannot be written. */
@@ -311,7 +331,7 @@ export async function dispatchPane(
   signals.on('SIGHUP', onHup);
   try {
     const start = startImpl || (await import('../dispatch-command.mjs')).start;
-    code = await start([t.graph, '--foreground', '--attend'], env, {
+    code = await start([t.graph, '--foreground', '--attend', ...dispatcherFlags(argv)], env, {
       hooks,
       onHeld: (text) => {
         heldText = text;
@@ -327,6 +347,9 @@ export async function dispatchPane(
       if (reporter) await reporter.stop();
     } catch {}
     if (wrotePane) removePaneFile(dir);
+    // a drain asked for with the stop action leaves its file where `enforcer dispatch stop` would have removed it once the
+    // dispatcher was gone; only the dispatcher this pane ran is gone here, so the file is this one's
+    if (d) rmSync(join(dir, 'STOP'), { force: true });
     // the dispatcher in this process has ended, but the process stays to show why: pids.json must not keep naming it, or
     // `dispatch status`, a pane that follows it and the next dispatcher pane would take it for a running dispatcher
     if (d) forgetPids(dir);
@@ -349,6 +372,8 @@ export async function dispatchPane(
   }
   return problem(io, [
     `The dispatcher ended with ${code ?? 'an error'}. What it printed is above.`,
-    'Check the plan with: enforcer dispatch status <graph>, or open the dispatcher pane again.',
+    'If it did not start, the check that failed is above. Flags such as --workers 2 or --allow-lint-warnings go on this',
+    "pane's command (docs/herdr.md).",
+    `A plan that waits only on a person cannot start: answer what needs you (the needs-you pane, or: enforcer dispatch status ${t.graph}), then open the dispatcher pane again.`,
   ]);
 }

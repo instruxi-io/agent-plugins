@@ -328,6 +328,7 @@ export class Dispatcher {
     this.coldNext = new Set(); // node keys whose warm resume did not start: their next launch is cold
     this.attendNoted = 0;
     this.attentionOpen = 0; // --attend: how many items need a person, from the last pass that read them
+    this.notices = Promise.resolve(); // the host's notifications (hooks.notify), one after another, never awaited by a pass
     this.terminating = null; // the signal name once a stop-now signal arrived: an explicit state flag, not an exception
     this.draining = false; // --foreground: a first Ctrl-C drains as the stop file does
     this.interruptAt = 0;
@@ -2042,11 +2043,13 @@ export class Dispatcher {
   async attention(nodes, frontier = null) {
     let review = [];
     let front = [];
+    let read = true; // false when the plan's items could not be read this pass: the count stays what the last pass found
     try {
       if (typeof this.api.reviewOpen === 'function') review = await this.api.reviewOpen(this.g);
       front = frontier || (await this.api.frontier(this.g));
     } catch (e) {
       if (!(e instanceof APIError)) throw e;
+      read = false;
       this.say(`attention: API error (${e.message}); retrying`);
     }
     // the list `enforcer dispatch status` prints, from the same function (attentionItems). A gate held by its decision is
@@ -2068,6 +2071,7 @@ export class Dispatcher {
         changed = true;
       }
     for (const i of fresh) seen.add(i.id);
+    if (read) this.attentionOpen = items.length;
     if (fresh.length || changed) {
       try {
         saveSeen(this.state, seen); // save first: a failed save must not re-ring on every pass
@@ -2077,22 +2081,34 @@ export class Dispatcher {
       }
     }
     const how = fresh.length ? await this.answering() : {};
-    this.attentionOpen = items.length;
     for (const i of fresh) {
       this.say(attentionLine(i, this.g, how));
-      await this.notify(`Enforcer: ${i.kind} needs you`, `${i.ref}: ${i.why}`);
+      this.notify(`Enforcer: ${i.kind} needs you`, `${i.ref}: ${i.why}`);
     }
     return items.length;
   }
 
-  /** One notification: the host's (hooks.notify), else the desktop's. Never throws. */
-  async notify(title, body) {
-    try {
-      if (typeof this.hooks.notify === 'function') await this.hooks.notify(title, body);
-      else notify(title, body);
-    } catch {
-      /* a notification is best effort: the log line is already written */
+  /**
+   * One notification: the host's (hooks.notify), else the desktop's. Never throws. The host's goes out in the background,
+   * one at a time and in order: its call to Herdr may take its whole timeout, and a pass must not wait for that (nothing
+   * would be reaped, launched or renewed meanwhile). The log line is written before it, so nothing is lost if it fails.
+   */
+  notify(title, body) {
+    if (typeof this.hooks.notify !== 'function') {
+      try {
+        notify(title, body);
+      } catch {
+        /* a notification is best effort: the log line is already written */
+      }
+      return;
     }
+    this.notices = this.notices.then(async () => {
+      try {
+        await this.hooks.notify(title, body);
+      } catch {
+        /* best effort */
+      }
+    });
   }
 
   /** Tell the host (hooks) something; a hook that throws changes nothing. */
