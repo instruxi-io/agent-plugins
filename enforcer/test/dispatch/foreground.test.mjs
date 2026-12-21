@@ -287,7 +287,7 @@ test('--foreground refuses to start while another dispatcher holds the graph, an
   const r = await frontDoor(srv, graph);
   assert.equal(r.code, 2, r.out);
   assert.match(r.out, /another dispatcher holds \S+ \(host other-box, pid 4242, lease until /);
-  assert.ok(r.out.includes(`see what it is doing: enforcer dispatch status ${graph}`), r.out);
+  assert.match(r.out, new RegExp(`see what it is doing: .*enforcer dispatch status ${graph}`), r.out);
   assert.ok(!r.out.includes('dispatch tail'), `no command that does not exist yet\n${r.out}`);
   assert.ok(!r.out.includes('in the foreground: pid'), `nothing started\n${r.out}`);
 });

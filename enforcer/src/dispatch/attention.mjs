@@ -17,10 +17,12 @@ const one = (s) =>
 export const DEFAULT_REVIEW_ACTIONS = ['approve', 'reject', 'override'];
 
 /**
- * The actions each review kind accepts (any other is 400 invalid_action), for a row that does not list its own. Graph
- * Watch Lite's queue rows carry `actions`; the hosted queue's rows do not, and this mirrors its validity table
- * (enforcer-graph internal/review/review.go actionsByKind). verdict_unverified takes approve/reject only while the run
- * holds its node and accept only while it does not; the server decides which.
+ * The actions each review kind accepts (any other is 400 invalid_action), for a row that does not list its own. Rows
+ * carry `actions` (Graph Watch Lite's; the hosted service's from enforcer-graph e3ffde1, the actions that resolve the item
+ * now) and then the row decides (reviewActions); this table answers a row that sends none, which is the hosted service until
+ * that change is rolled out, and mirrors its validity table (enforcer-graph internal/review/review.go actionsByKind).
+ * verdict_unverified takes approve/reject only while the run holds its node and accept only while it does not; the row
+ * says which, this table cannot.
  */
 export const REVIEW_ACTIONS = {
   observation_review: ['keep', 'merge', 'discard'],
@@ -39,10 +41,14 @@ export const REVIEW_ACTIONS = {
   graph_over_budget: ['continue', 'dismiss'],
 };
 
-/** A review row's own actions; else its kind's; else null (the answer line falls back to DEFAULT_REVIEW_ACTIONS). */
+/**
+ * What resolves a review row: the actions the row lists, whatever they are; its kind's from the table only when the row
+ * lists no `actions` at all; else null (the answer falls back to DEFAULT_REVIEW_ACTIONS). A row whose list is there but
+ * empty says that nothing resolves it as it stands (the hosted service: "empty only for an item nothing resolves"):
+ * that is `[]`, not the table's words, which the server would refuse.
+ */
 export function reviewActions(r) {
-  const own = Array.isArray(r?.actions) ? r.actions.filter((a) => typeof a === 'string' && a) : [];
-  if (own.length) return own;
+  if (Array.isArray(r?.actions)) return r.actions.filter((a) => typeof a === 'string' && a);
   return Object.hasOwn(REVIEW_ACTIONS, r?.kind) ? [...REVIEW_ACTIONS[r.kind]] : null;
 }
 
@@ -121,9 +127,11 @@ export async function heldGates(nodes, { held = null, runsOf = null } = {}) {
 
 /**
  * One thing that needs a person. `kind` review: an open review row (`item` its id, null for one worked out from a status;
- * `reviewKind` the row's kind). gate: a gate to decide (`options` its decisions; `held` true when its decision held it, with
- * `decision` when known). held: a step the server holds for a person that no row above covers.
- * @typedef {{ kind: string, id: string, ref: string, why: string, item?: string | null, reviewKind?: string | null, actions?: string[] | null, options?: string[] | null, held?: boolean, local?: boolean, decision?: string | null, cap?: string }} AttentionItem
+ * `reviewKind` the row's kind; `title` and `reason` the row's own words, the question a person is asked and why the item is
+ * open, null when it sends none; `actions` what the row lists, or its kind's, null for neither). gate: a gate to decide
+ * (`options` its decisions; `held` true when its decision held it, with `decision` when known). held: a step the server holds
+ * for a person that no row above covers.
+ * @typedef {{ kind: string, id: string, ref: string, why: string, item?: string | null, reviewKind?: string | null, title?: string | null, reason?: string | null, actions?: string[] | null, options?: string[] | null, held?: boolean, local?: boolean, decision?: string | null, cap?: string }} AttentionItem
  */
 
 /**
@@ -159,6 +167,9 @@ export function needsYou(nodes, reviewItems = [], readyIds = new Set()) {
   const out = [];
   for (const r of reviewItems || []) {
     const ref = r.node_key || r.key || byId.get(r.node_id)?.key || r.node_id || r.id;
+    // the row's own words, when it sends them (Graph Watch Lite; the hosted service from enforcer-graph e3ffde1)
+    const title = one(r.title);
+    const reason = one(r.reason);
     out.push({
       kind: 'review',
       reviewKind: r.kind ?? null,
@@ -166,7 +177,9 @@ export function needsYou(nodes, reviewItems = [], readyIds = new Set()) {
       ref: String(ref),
       // a row worked out from a step's status has no item id: the queue was not readable (reviewRowsFromNodes)
       item: r.local ? null : String(r.id ?? ref),
-      why: one(r.reason || r.title || r.kind || r.state || 'a verdict needs a person'),
+      title: title || null,
+      reason: reason || null,
+      why: one(reason || title || r.kind || r.state || 'a verdict needs a person'),
       actions: reviewActions(r),
       ...(raiseFlag(r) ? { cap: raiseFlag(r) } : {}),
       ...(r.local ? { local: true } : {}),
@@ -275,13 +288,20 @@ export function newItems(seen, current) {
 /**
  * The decisions or actions an item is answered with: a gate's `data.options` (the server refuses anything else; free
  * text approve|reject when it declares none, a held gate decided again the same way), a review item's row actions,
- * else its kind's (reviewActions), and only an item with neither gets approve|reject|override. A held entry has none.
+ * else its kind's (reviewActions), and only an item with neither gets approve|reject|override. A held entry has none,
+ * and neither has a review row that lists none because nothing resolves it as it stands.
  */
 export function itemActions(item) {
   if (item.kind === 'gate') return item.options?.length ? item.options : ['approve', 'reject'];
   if (item.kind === 'held') return [];
-  return item.actions?.length ? item.actions : DEFAULT_REVIEW_ACTIONS;
+  return Array.isArray(item.actions) ? item.actions : DEFAULT_REVIEW_ACTIONS;
 }
+
+/** A review row that lists no action because nothing resolves it as it stands (see reviewActions): looked at in the app, not answered by a command. */
+export const nothingResolves = (item) => item.kind === 'review' && !item.local && itemActions(item).length === 0;
+
+/** Whether a command can answer the item: not a held entry, not a row nothing resolves now, and not a row worked out from a status. */
+export const answerable = (item) => !(item.kind === 'held' || item.local || nothingResolves(item));
 
 /**
  * The command a person runs to answer an item, ready to paste after `!` in Claude Code, with itemActions as `a|b`
@@ -291,7 +311,7 @@ export function itemActions(item) {
  */
 export function answerCommand(item, graph = '<graph>', gw = 'graphwatch') {
   if (item.kind === 'gate') return `${gw} decide ${graph} ${item.ref} ${itemActions(item).join('|')} --note "<why>"`;
-  if (item.kind === 'held' || item.local) return `${gw} inbox ${graph}`;
+  if (!answerable(item)) return `${gw} inbox ${graph}`;
   const actions = itemActions(item).map((a) => (a === 'continue' && item.cap ? `continue ${item.cap}` : a));
   return `${gw} resolve ${graph} ${item.item ?? item.ref} ${actions.join('|')} --note "<why>"`;
 }
@@ -308,6 +328,9 @@ export function itemJson(item, graph = '<graph>', { gw = 'graphwatch', instead =
     item: item.kind === 'review' && !item.local ? (item.item ?? null) : null,
     id: item.id,
     why: item.why,
+    // the row's own question and its reason, when it sent them; null for anything else
+    title: item.title ?? null,
+    reason: item.reason ?? null,
     actions: itemActions(item),
     held: Boolean(item.held),
     local: Boolean(item.local),
@@ -323,6 +346,8 @@ export function itemJson(item, graph = '<graph>', { gw = 'graphwatch', instead =
 export function attentionLine(item, graph = '<graph>', { gw = 'graphwatch', instead = null } = {}) {
   const head = `ATTENTION ${item.kind} ${item.ref}: ${item.why}`;
   if (instead) return `${head} (${instead})`;
+  // a row nothing resolves as it stands has no answer to paste: the app or the inbox is where it is looked at
+  if (nothingResolves(item)) return `${head} (no action answers it as it stands; look in the app, or: ! ${answerCommand(item, graph, gw)})`;
   return `${head} (answer: ! ${answerCommand(item, graph, gw)}; or all at once: ! ${gw} attend ${graph})`;
 }
 

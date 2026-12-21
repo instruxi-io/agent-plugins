@@ -64,7 +64,7 @@ import {
   saveSeen,
   notify,
 } from './attention.mjs';
-import { writeLog, redactFile, redactLogsDir, pruneLogs, addSecret, DEFAULT_LOG_DAYS, DEFAULT_LOG_MAX_BYTES } from './logs.mjs';
+import { writeLog, redactFile, redactLogsDir, pruneLogs, addSecret, addEnvSecrets, DEFAULT_LOG_DAYS, DEFAULT_LOG_MAX_BYTES } from './logs.mjs';
 import { workerLogName } from './stranded.mjs';
 import { runAttributes } from './otel.mjs';
 import { heartbeatAction, readRunState, clearRunState, RUN_STATE_VAR, runReadState, workerRun } from '../graph/run-state.mjs';
@@ -2407,6 +2407,8 @@ export async function main(argv, env = process.env) {
     process.stderr.write(
       `graph-dispatch: GRAPH_BASE_URL names ${server.graphUrl}, but workers claim and report on ${server.baseUrl}: set the base URL instead\n`,
     );
+  // a key the environment holds (the server's, or the local app's token that `--lite` put there) is scrubbed from every log line
+  addEnvSecrets(env);
   if (args.agent) {
     const { readAgentKey, agentKeyHint } = await import('./agent.mjs');
     args.agentKey = readAgentKey(args.agent, env);

@@ -8,11 +8,25 @@ import { fileURLToPath } from 'node:url';
 import { headers, allNodes, preflight } from './preflight.mjs';
 import { BASE_URL_VAR, resolveConfig } from './config.mjs';
 import { TIER_MODEL } from './dispatch/model.mjs';
-import { answerInApp, configHome, dispatchDir, dispatchRoot, dispatchStates, graphwatch, isHosted, onServer, takesDecisions } from './dispatch/server.mjs';
+import {
+  answerInApp,
+  configHome,
+  dispatchCommand,
+  dispatchDir,
+  dispatchRoot,
+  dispatchStates,
+  graphwatch,
+  isHosted,
+  onServer,
+  takesDecisions,
+} from './dispatch/server.mjs';
 import { strandedReport, strandedLines, workerLogMtime } from './dispatch/stranded.mjs';
-import { answerCommand, attentionItems, itemJson, reviewRowsFromNodes } from './dispatch/attention.mjs';
+import { answerCommand, attentionItems, itemJson, nothingResolves, reviewRowsFromNodes } from './dispatch/attention.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+/** An `enforcer dispatch <args>` command for the server in use, as a person pastes it (server.mjs dispatchCommand: `--lite` for the local Graph Watch Lite app). */
+const inUse = (args, env) => dispatchCommand(args, resolveConfig({ env }).baseUrl, env);
 // no model: without --model each node runs on its tier's model (TIER_MODEL) or its route's, never a forced sonnet
 export const DEFAULTS = { workers: 3, warm: 'off', handoff: 'on' };
 export const HELP = `usage: enforcer dispatch <graph> [--lite] [--workers N] [--model M] [--repo-root dir] [--worker-rules on|off] [--context on|off] [--allow-lint-warnings]   preflight, then start the dispatcher in the background
@@ -134,7 +148,8 @@ const tailLine = (p) => {
   }
 };
 
-export async function start(argv, env = process.env) {
+/** `check` and `launch` are the preflight and the detached start; a test gives its own, so the lines this prints can be run without a real plan. */
+export async function start(argv, env = process.env, { check = preflight, launch = spawn } = {}) {
   const graph = graphArg(argv);
   const flag = (n) => flagValue(argv, n);
   const repoRoot = flag('--repo-root');
@@ -167,7 +182,7 @@ export async function start(argv, env = process.env) {
       return 2;
     }
   }
-  const res = await preflight({ graph, env, ...preflightOptions(argv) });
+  const res = await check({ graph, env, ...preflightOptions(argv) });
   for (const r of res) process.stdout.write(`${r.ok ? 'ok  ' : 'fail'}  ${r.name}: ${r.line}\n`);
   if (res.some((r) => !r.ok)) {
     process.stderr.write('enforcer dispatch: preflight failed, nothing started\n');
@@ -184,7 +199,7 @@ export async function start(argv, env = process.env) {
   }
   const old = readJson(join(dir, 'pids.json'));
   if (old?.dispatcher && alive(old.dispatcher)) {
-    process.stderr.write(`enforcer dispatch: already running for ${graph} (pid ${old.dispatcher}); see: enforcer dispatch status ${graph}\n`);
+    process.stderr.write(`enforcer dispatch: already running for ${graph} (pid ${old.dispatcher}); see: ${inUse(`status ${graph}`, env)}\n`);
     return 3;
   }
   // Preflight-only flags never reach `dispatch run`, whose parser refuses what it does not know:
@@ -222,10 +237,10 @@ export async function start(argv, env = process.env) {
     return runtime(args.slice(3), env);
   }
   const out = openSync(join(dir, 'dispatcher.out'), 'a');
-  const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', out, out], env });
+  const child = launch(process.execPath, args, { detached: true, stdio: ['ignore', out, out], env });
   child.unref();
   writeFileSync(join(dir, 'dispatcher.pid'), String(child.pid));
-  process.stdout.write(`dispatching ${graph}: pid ${child.pid}. See what it is doing: enforcer dispatch status ${graph}\n`);
+  process.stdout.write(`dispatching ${graph}: pid ${child.pid}. See what it is doing: ${inUse(`status ${graph}`, env)}\n`);
   return 0;
 }
 
@@ -235,12 +250,13 @@ export async function start(argv, env = process.env) {
  */
 async function foregroundHeld(graph, argv, env) {
   const { heldMessage } = await import('./dispatch/foreground.mjs');
+  const status = inUse(`status ${graph}`, env);
   const old = readJson(join(stateDir(graph, env), 'pids.json'));
   if (old?.dispatcher && alive(old.dispatcher))
-    return heldMessage(graph, { host: old.host || 'this host', pid: old.dispatcher, until: 'it exits', stale: false });
+    return heldMessage(graph, { host: old.host || 'this host', pid: old.dispatcher, until: 'it exits', stale: false }, status);
   if (argv.includes('--takeover')) return null;
   const held = await foregroundHolder(graph, env);
-  return held ? heldMessage(graph, held) : null;
+  return held ? heldMessage(graph, held, status) : null;
 }
 
 /**
@@ -467,10 +483,15 @@ export async function statusText(graph, env = process.env) {
   const { needsYou, instead, gw, pids, running } = st;
   const byKey = new Map(st.nodes.map((n) => [String(n.key), n]));
   const model = (n) => workerRouteText(pids?.meta?.[n.key], n);
-  const answer = (i) => (instead ? `    ${instead}` : `    answer: ! ${answerCommand(i, graph, gw)}`);
+  const answer = (i) => {
+    if (instead) return `    ${instead}`;
+    // a row that lists no action says nothing resolves it as it stands: a command would be refused, so none is offered
+    if (nothingResolves(i)) return `    no action answers it as it stands; look in the app, or with: ! ${answerCommand(i, graph, gw)}`;
+    return `    answer: ! ${answerCommand(i, graph, gw)}`;
+  };
   const L = [];
   L.push(`dispatcher: ${running ? `running (pid ${pids.dispatcher})` : 'not running'}${st.ci.length && running ? '; blocked on CI' : ''}`);
-  const sl = strandedLines(st.strandedRep, graph, { dispatcherRunning: running });
+  const sl = strandedLines(st.strandedRep, graph, { dispatcherRunning: running, restart: dispatchCommand(graph, st.server, env) });
   for (const l of sl.lines) L.push(l);
   L.push(`workers (${st.workers.length}):`);
   for (const n of st.workers) L.push(`  ${n.key}  ${minutesSince(n) ?? '?'} min  ${model(n)}`);
@@ -487,7 +508,9 @@ export async function statusText(graph, env = process.env) {
   const other = needsYou.filter((i) => i.kind === 'held');
   L.push(`review items (${review.length}):`);
   for (const i of review) {
-    L.push(`  ${i.ref}: ${i.why}`);
+    // the row's own question, then the facts behind it, when it sends them; else the one line the dispatcher built
+    L.push(`  ${i.ref}: ${i.title || i.why}`);
+    if (i.title && i.reason) L.push(`    reason: ${i.reason}`);
     const n = byKey.get(i.ref);
     if (n) for (const l of failedLines(n)) L.push(l);
     if (!i.local) L.push(answer(i));
@@ -568,7 +591,7 @@ export async function stop(graph, env = process.env, waitMs = 600000) {
   if (!pids?.dispatcher || !alive(pids.dispatcher)) {
     process.stdout.write(`no dispatcher is running for ${graph}\n`);
     for (const d of dispatchStates(env).filter((x) => x.graph === graph && alive(x.dispatcher) && onServer(x.server, env)))
-      process.stdout.write(`one runs on ${d.server}: ${onServer(d.server, env)}enforcer dispatch stop ${graph}\n`);
+      process.stdout.write(`one runs on ${d.server}: ${dispatchCommand(`stop ${graph}`, d.server, env)}\n`);
     return 0;
   }
   mkdirSync(dir, { recursive: true });
@@ -577,7 +600,7 @@ export async function stop(graph, env = process.env, waitMs = 600000) {
   const end = Date.now() + waitMs;
   while (alive(pids.dispatcher) && Date.now() < end) await new Promise((r) => setTimeout(r, 1000));
   if (alive(pids.dispatcher)) {
-    process.stdout.write(`still draining (pid ${pids.dispatcher}); check: enforcer dispatch status ${graph}\n`);
+    process.stdout.write(`still draining (pid ${pids.dispatcher}); check: ${inUse(`status ${graph}`, env)}\n`);
     return 1;
   }
   process.stdout.write('dispatcher stopped\n');
@@ -680,11 +703,10 @@ export async function main(argv, env = process.env) {
           live.length
             ? live
                 .map(
-                  (d) =>
-                    `running: ${d.graph}${onServer(d.server, env) ? ` on ${d.server}` : ''}   (${onServer(d.server, env)}enforcer dispatch status ${d.graph})\n`,
+                  (d) => `running: ${d.graph}${onServer(d.server, env) ? ` on ${d.server}` : ''}   (${dispatchCommand(`status ${d.graph}`, d.server, env)})\n`,
                 )
                 .join('')
-            : 'no dispatcher is running; start one with: enforcer dispatch <graph>\n',
+            : `no dispatcher is running; start one with: ${inUse('<graph>', env)}\n`,
         );
         return 0;
       }

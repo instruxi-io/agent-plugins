@@ -80,9 +80,10 @@ export function strandedReport(nodes, { dispatcherRunning, logMtime = () => null
  * The lines `enforcer dispatch status` prints, first the headline when anything is wrong.
  * @param {ReturnType<typeof strandedReport>} rep
  * @param {string} graph
- * @param {{ dispatcherRunning?: boolean }} opts
+ * @param {{ dispatcherRunning?: boolean, restart?: string }} opts `restart` is the command that starts the dispatcher again
+ *   for the server in use (server.mjs dispatchCommand); the bare one when none is given
  */
-export function strandedLines(rep, graph, { dispatcherRunning }) {
+export function strandedLines(rep, graph, { dispatcherRunning, restart = `enforcer dispatch ${graph}` }) {
   const L = [];
   const bad = rep.stranded.length || rep.gateRuns.length;
   if (rep.stranded.length) {
@@ -90,7 +91,7 @@ export function strandedLines(rep, graph, { dispatcherRunning }) {
       `STRANDED (${rep.stranded.length}): marked running but not being worked${dispatcherRunning ? '' : '; the dispatcher is NOT running, so nothing will re-claim them'}`,
     );
     for (const s of rep.stranded) L.push(`  ${s.key}: lease lapsed ${ago(s.lapsedMs)} ago, no heartbeat`);
-    if (!dispatcherRunning) L.push(`  restart it: enforcer dispatch ${graph}   (it re-claims lapsed nodes on its first pass)`);
+    if (!dispatcherRunning) L.push(`  restart it: ${restart}   (it re-claims lapsed nodes on its first pass)`);
   }
   if (rep.gateRuns.length) {
     L.push(`gate with a run (${rep.gateRuns.length}): gates are decided, not claimed; something outside the dispatcher claimed:`);
