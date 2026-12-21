@@ -30,6 +30,7 @@ const inUse = (args, env) => dispatchCommand(args, resolveConfig({ env }).baseUr
 // no model: without --model each node runs on its tier's model (TIER_MODEL) or its route's, never a forced sonnet
 export const DEFAULTS = { workers: 3, warm: 'off', handoff: 'on' };
 export const HELP = `usage: enforcer dispatch <graph> [--lite] [--workers N] [--model M] [--repo-root dir] [--worker-rules on|off] [--context on|off] [--allow-lint-warnings]   preflight, then start the dispatcher in the background
+       enforcer dispatch <graph> --foreground [flags]                                  the same, run in this terminal: Ctrl-C once finishes running workers and exits; twice, SIGTERM or a hang-up stops them now and gives their steps back
        enforcer dispatch list [--json] [--lite]                                        the graphs on this server: name, id, lifecycle/state, steps left (running and ready first)
        enforcer dispatch                                                               on a terminal: pick a graph from that list (up/down, Enter; q or Esc cancels), then start it
        enforcer dispatch status [<graph>] [--json] [--lite]                            what it is doing and what it needs from you (--json: the same, for a program to read)
@@ -171,6 +172,16 @@ export async function start(argv, env = process.env, { check = preflight, launch
     const { main: runtime } = await import('./dispatch/run.mjs');
     return runtime(['--graph', graph, ...argv.filter((a) => a !== graph)], env);
   }
+  const foreground = argv.includes('--foreground');
+  // A second pane for a plan that is running finds the first dispatcher's steps claimed, so preflight's frontier check would
+  // fail it with "nothing claimable": say who holds the plan before preflight, not after.
+  if (foreground) {
+    const held = await foregroundHeld(graph, argv, env);
+    if (held) {
+      process.stderr.write(held);
+      return 2;
+    }
+  }
   const res = await check({ graph, env, ...preflightOptions(argv) });
   for (const r of res) process.stdout.write(`${r.ok ? 'ok  ' : 'fail'}  ${r.name}: ${r.line}\n`);
   if (res.some((r) => !r.ok)) {
@@ -218,12 +229,50 @@ export async function start(argv, env = process.env, { check = preflight, launch
     ...(repoRoot ? ['--repo-root', repoRoot] : []),
     ...extra,
   ];
+  if (foreground) {
+    // this process is the dispatcher: no detached child; the same runner, flags and state dir (src/dispatch/run.mjs)
+    writeFileSync(join(dir, 'dispatcher.pid'), String(process.pid));
+    process.stdout.write(`dispatching ${graph} in the foreground: pid ${process.pid}. Ctrl-C finishes running workers and exits; twice stops them now\n`);
+    const { main: runtime } = await import('./dispatch/run.mjs');
+    return runtime(args.slice(3), env);
+  }
   const out = openSync(join(dir, 'dispatcher.out'), 'a');
   const child = launch(process.execPath, args, { detached: true, stdio: ['ignore', out, out], env });
   child.unref();
   writeFileSync(join(dir, 'dispatcher.pid'), String(child.pid));
   process.stdout.write(`dispatching ${graph}: pid ${child.pid}. See what it is doing: ${inUse(`status ${graph}`, env)}\n`);
   return 0;
+}
+
+/**
+ * What `--foreground` says when another dispatcher already holds `graph`, else null: the dispatcher of this machine's own
+ * state dir (pids.json names a live process), or the one whose lease is on the server (unless --takeover).
+ */
+async function foregroundHeld(graph, argv, env) {
+  const { heldMessage } = await import('./dispatch/foreground.mjs');
+  const status = inUse(`status ${graph}`, env);
+  const old = readJson(join(stateDir(graph, env), 'pids.json'));
+  if (old?.dispatcher && alive(old.dispatcher))
+    return heldMessage(graph, { host: old.host || 'this host', pid: old.dispatcher, until: 'it exits', stale: false }, status);
+  if (argv.includes('--takeover')) return null;
+  const held = await foregroundHolder(graph, env);
+  return held ? heldMessage(graph, held, status) : null;
+}
+
+/**
+ * The dispatcher that holds `graph` on the server, from its lease, when it is not this process; null when none does or
+ * the lease cannot be read (the runner's own lease check then decides).
+ */
+async function foregroundHolder(graph, env) {
+  const { leaseHolder } = await import('./dispatch/foreground.mjs');
+  const { API } = await import('./dispatch/api.mjs');
+  const { hostname } = await import('node:os');
+  try {
+    const api = new API(resolveConfig({ env }).graphUrl, { headers: () => headers(env), retries: 1 });
+    return leaseHolder(await api.nodes(graph), { host: hostname(), alive });
+  } catch {
+    return null;
+  }
 }
 
 /** The route table the runner will use, printed after preflight: a table that cannot be used stops here (exit 5). */

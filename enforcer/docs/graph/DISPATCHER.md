@@ -103,7 +103,41 @@ and, for each ready node, up to `--workers` at once:
   is re-dispatched (the server lists it as `looking_for_work`).
 - **Drain**: `touch <state>/STOP` (default state `~/.config/enforcer/dispatch/<graph>`):
   no new launches, running workers finish, exit 0. `--max-attempts` (2) bounds
-  launches per node per session.
+  launches per node per session. In the foreground a first Ctrl-C drains the same way (below).
+- **Stop now gives the steps back.** SIGTERM and SIGHUP (and SIGINT, except for a first Ctrl-C in the foreground)
+  stop every worker at once: SIGTERM to its process group, SIGKILL after a grace of at most 10 s. For each worker
+  that holds an open run it has not reported, the dispatcher asks the server to stop the run
+  (`POST /graphs/{g}/nodes/{n}/runs/{r}/cancel-request`, the same route on the hosted service and on Graph Watch Lite)
+  and reports it `cancelled` with the error `stopped`, as it does when a person stops a run (`cancel_requested`,
+  below). Both servers give such a node back as `ready`: unfinished, so it still holds what requires it, and no failure
+  is counted against it (enforcer-dag rule 3, "stop gives the step back"; its `stop` conformance plan). Logged
+  `<signal>: <key> stopped -> run <id> cancelled (stopped); the step is given back`. A run the server says had already
+  ended (`delivered: false`) is not reported. The report is what gives the step back, so a server without the route
+  (404 `route_not_supported`, or 405; Graph Watch Lite v0.1.18 is one, and gives a node back on that report all the same)
+  or one that refuses the request (a 403, say) is still sent it: the dispatcher says so once (`this server has no
+  cancel-request route`) or per run (`could not ask the server to stop run ...`) and reports the run `cancelled` with
+  the error `stopped` without the request. Nothing is failed as an orphan any more. The lease is released on the way out
+  in every case. The same path serves a lost lease or an auth failure with workers running (exit 3 or 1). Exit 143 on
+  SIGTERM, 129 on SIGHUP, 130 on SIGINT. Worst case, a stop-now takes the kill grace (at most 10 s) per worker that will
+  not die on SIGTERM, one worker after another, plus the calls to the server. Earlier releases failed the open runs as
+  orphaned on every stop-now, which spent one of the step's attempts, and did not handle SIGHUP.
+- **Foreground**: `enforcer dispatch <graph> --foreground [flags]` runs the same preflight and then the dispatcher in
+  this process, not as a detached child (for a terminal multiplexer pane, where a plugin may not leave background
+  processes behind). Workers, lease, heartbeats, handoff, pids.json and the files are the background dispatcher's; the
+  readable log goes to the terminal as well as to `dispatcher.log` and `dispatcher.out`. Signals, as a person at a
+  terminal means them: the first Ctrl-C drains (no new launches, running workers finish, exit 0, the same as
+  `enforcer dispatch stop`); a second within 5 s, SIGTERM or SIGHUP stops now and gives the steps back (above).
+  Closing a pane sends SIGHUP, often twice a few tens of milliseconds apart: the second changes nothing, and a signal
+  that comes after the stop finished is ignored rather than killing the process on its way out. When the terminal is
+  gone, a write to it fails (EIO on a terminal, EPIPE on a pipe): that is caught on stdout and stderr, and the
+  dispatcher carries on with the files only. It refuses to start (exit 2) when another dispatcher holds the graph,
+  from its pids.json on this machine or its lease on the server, and says which host and pid and where to look:
+  `enforcer dispatch status <graph>`; `--takeover` replaces it as usual. That check comes before preflight, since a
+  plan that is running has its steps claimed and preflight would call it unclaimable. Started through the Grok or Codex
+  shim (a runtime copy that hands off to the Claude Code plugin), the shim stays in front of the dispatcher: it ignores
+  SIGINT (the terminal sends Ctrl-C to the dispatcher itself), passes SIGTERM and SIGHUP on, and exits with the
+  dispatcher's status. On Windows Node delivers SIGHUP when the console closes and SIGBREAK on Ctrl-Break, both of which stop now; the
+  dispatcher itself still refuses to start there.
 - **Waits on verdicts.** A node in `verifying` (tenant gate: judges voting, or
   an escalation waiting for a person) holds its dependents back. While one
   exists and unfinished work remains, the dispatcher keeps polling at
@@ -178,13 +212,14 @@ and, for each ready node, up to `--workers` at once:
 - **Auth**: `GRAPH_AUTH_HELPER` (any command printing JSON headers; default the
   newest cached `enforcer-headers.mjs`) or `GRAPH_API_KEY`; base
   `GRAPH_BASE_URL`. Process exit code, by value:
-  - 0 everything done, or drained by the stop file;
+  - 0 everything done, or drained by the stop file (or a first Ctrl-C in the foreground);
   - 1 auth failure, API error at startup, or 404 (wrong workspace or graph id);
   - 2 blocked (below);
   - 3 another dispatcher holds the graph lease (or it was lost);
   - 4 harness usage limit with `--on-limit exit`;
   - 5 usage error (bad arguments);
-  - 6 finished, but failed or denied nodes remain (none of them waiting on a retry: below).
+  - 6 finished, but failed or denied nodes remain (none of them waiting on a retry: below);
+  - 129, 130, 143 stopped now by SIGHUP, SIGINT or SIGTERM (the steps are given back: above).
   **Retry waits.** A node the server will retry later is pending work, not a reason to exit. Graph Watch Lite (and soon the shared rules) can set `not_before` on a node after a failed report, the hosted node read shows a time-gated node as `opens_at`, and a node row's `wait_until` (the time `graph_next_work` gives with a `wait` answer) counts the same. The dispatcher reads these from the node list it already reads every pass. When nothing is running or launchable, but a node this dispatcher would work (in `--types`, not reserved for someone else, not stopped or denied this session, attempts left) has one of these in the future, the dispatcher keeps running. It logs `retrying <key> at <time>` once per change and sleeps until the earliest one. Each sleep is at most 10 minutes and never past the dispatcher lease's renewal, and a finished worker or a signal wakes it early. When the time comes the node is back on the frontier and is launched as usual. `--exit-when-idle` does not wait. With nothing pending, the idle exits are unchanged (0, or 6 when failed or denied nodes remain). `enforcer dispatch status` prints `retrying <key> at <time>` for each such node and does not count a failed node that is waiting on its retry under `needs you`.
   A stale stop file is removed at startup; `pids.json` is written atomically and removed on exit.
   Each worker gets a launch nonce (`ENFORCER_LAUNCH_NONCE`) in its environment; `pids.json` records it with the
@@ -363,7 +398,7 @@ The worktree, the commits-ahead count and the PR base all use the resolved base,
 - **Heartbeat states**: the dispatcher heartbeats the runs it holds itself (merge landers) and acts on the answer's state; for an agent worker, which heartbeats its own run through the plugin hooks, it acts on the state those hooks saw (below). The state is read from `data.state` (the hosted service and Graph Watch Lite), a top-level `state`, or the older top-level `over_cap` (a reason, which Lite also sends beside `data.state`). `cancel_requested` wins over `over_cap`.
   - `ok`, or a state it does not know: carry on.
   - `over_cap`: stop the worker (SIGTERM to its group, SIGKILL after a 30 s grace; logged `over cap: <key>`), spend no attempt, report nothing (the run is held for a person), and do not relaunch the node this session. A claim card carrying `over_cap` is not launched at all.
-  - `cancel_requested`: stop the worker and report the run `cancelled` with the error `stopped`, and do not relaunch the node this session. Graph Watch Lite gives a node so reported back as `ready` (its rule 6); the hosted service cancels the node.
+  - `cancel_requested`: stop the worker and report the run `cancelled` with the error `stopped`, and do not relaunch the node this session. Both servers give a node so reported back as `ready` (enforcer-dag rule 3; Graph Watch Lite's rule 6), whether or not the run was asked to stop. A hosted service from before that rule cancels the node.
   - `reclaimed` or `finished`: stop the worker and report nothing: the run is not ours (another run owns the node, or the run has already ended). No attempt is spent.
   - A worker already being stopped is not heartbeated or stopped again. A lander that still exits 0 by itself while being stopped for `over_cap` or `cancel_requested` is reported as it finished (`succeeded`); one stopped for `reclaimed` or `finished` is never reported. A dispatcher shut down meanwhile reports such a run by the heartbeat's answer, not as an orphan.
   - **Agent workers.** Each agent launch gets `ENFORCER_DISPATCH_RUN_STATE`, a file in the dispatcher's state dir (`run-state-<key>.json`, cleared before every launch). The worker's own hooks write it: the run id at the claim, and the state of every heartbeat answer (the PostToolUse heartbeat, the ticker during a long Bash call, a `graph_heartbeat` the model makes itself; a 404 or 409 is `reclaimed`); a `graph_report` leaves `run-state-<key>.json.reported` beside it. The dispatcher reads the file on every pass and acts as above: `over_cap` stops the worker's process group, spends no attempt, reports nothing, holds the node for the session and posts the `data.stop` note; `cancel_requested` stops it and reports the run `cancelled` with the error `stopped` exactly once, and not at all when the worker reported the run itself; `reclaimed` and `finished` stop it and report nothing. A worker that already exited on its own is settled by the same state rather than failed as an orphan, and a `reclaimed` or `finished` after the worker's own report is that report closing the run, so the worker is left to finish.
@@ -490,7 +525,7 @@ ENFORCER_AGENT_KEY=... enforcer dispatch watch --agent dgx-worker --for mine --m
 - **Backoff.** A start that fails (preflight, including its `skills` line, or routes) launches no worker, and it and a dispatcher that exits within 5 minutes of its start (auth, `BLOCKED`, a lease held on another host) put the graph on a backoff that doubles from 60 s to 30 min; one that lived longer clears it. A start that finds a dispatcher already running is looked at again after 60 s.
 - **Nodes left for a person.** A dispatcher that exits 6 (`nothing runnable or running; exiting 6: failed or denied nodes remain: <keys>`, the last line of its `dispatcher.log`) parks its graph: watch logs `not starting it again until the graph changes` and does not start it, however long ago it exited, even though the lobby still advertises those nodes. At that exit watch takes the graph's fingerprint, a hash of the graph's `epoch` and `updated_at`, its skill source commit, every node's `(id, status, updated_at)` except the `dispatcher-lease` node, and the resolved skills (slug, version, id, source commit) of up to 20 of the nodes it left. While the lobby offers the graph, each pass takes the fingerprint again and starts the graph only when it differs: a node reset, edited or cancelled, a node added, a skill attached, a graph reset, or a skill source synced to a new commit (after pushing a fix to the skills repo, run `enforcer skills source sync <graph>`). A fingerprint that cannot be read leaves the graph parked and is logged. Parked graphs and their fingerprints are kept in `watch.json` (`parked`) and read back when the watcher starts, so a restart does not relaunch them. Before this, watch restarted such a graph at once when its dispatcher had lived 5 minutes: on 2026-11-10 a graph whose nodes had no delivery skill was relaunched four times (8 failed runs).
 - **Unparking by hand.** `enforcer dispatch unpark <graph-id>` leaves `<state>/UNPARK`; the watcher's next pass releases the graph, removes the file and logs `unparked by hand`. Use it when the cause was fixed where the fingerprint cannot see it (a command installed on the host, a token's permissions).
-- **Stopping.** SIGTERM stops the watcher. Under systemd the stop signal reaches the dispatchers too (they share the unit's control group), and each drains as on its own SIGTERM: it stops its workers and fails their open runs as orphaned. Keep the default `KillMode=control-group` (`mixed` signals only the watcher and SIGKILLs the dispatchers at the timeout, so their runs are left to lapse) and a `TimeoutStopSec` above the dispatcher's kill grace.
+- **Stopping.** SIGTERM stops the watcher. Under systemd the stop signal reaches the dispatchers too (they share the unit's control group), and each stops as on its own SIGTERM: it stops its workers and gives their steps back (also on a server without the stop route, where the report alone does it). Keep the default `KillMode=control-group` (`mixed` signals only the watcher and SIGKILLs the dispatchers at the timeout, so their runs are left to lapse) and a `TimeoutStopSec` above the time a stop-now can take: up to 10 s for each worker that will not die on SIGTERM, one after another (3 workers: 30 s), plus the calls to the server (60 s covers the default 3 workers).
 - **Status.** `enforcer dispatch status` (no graph) prints a `watch:` line from `<config home>/dispatch/watch.json` (`watch@<host>-<port>.json` for another server than the hosted one): pid, last lobby read and error, the graphs it is dispatching, the ones backing off and the ones parked waiting for a change. `--once` does one pass and exits; `--dry-run` says what it would start.
 
 A systemd user unit, with the agent key in a 0600 environment file, is in [dispatch-watch.service.example](dispatch-watch.service.example). Run `loginctl enable-linger <user>` once so it survives logout.

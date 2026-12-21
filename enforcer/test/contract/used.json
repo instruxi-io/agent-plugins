@@ -124,6 +124,18 @@
       ]
     },
     {
+      "id": "src/dispatch/api.mjs POST /graphs/{}/nodes/{}/runs/{}/cancel-request",
+      "file": "src/dispatch/api.mjs",
+      "service": "graph",
+      "method": "POST",
+      "path": "/graphs/{}/nodes/{}/runs/{}/cancel-request",
+      "sends": [],
+      "reads": [
+        "data.delivered"
+      ],
+      "headers": []
+    },
+    {
       "id": "src/dispatch/api.mjs POST /graphs/{}/nodes/{}/runs/{}/complete",
       "file": "src/dispatch/api.mjs",
       "service": "graph",

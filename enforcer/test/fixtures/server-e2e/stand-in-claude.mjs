@@ -2,8 +2,11 @@
 // A stand-in Claude Code worker: no model, but everything around it that talks to a server, done the way Claude Code does
 // it. It runs the plugin's hooks, connects to the MCP server its command line (or else the plugin) names, claims its node
 // and reports it there, and exports telemetry when the settings in force say so. One line per worker goes to $HOME/workers.jsonl.
+// A number of milliseconds in $HOME/stand-in-hold-ms keeps it working that long between the claim and the report (a
+// worker a stop catches mid-run; a file, because the dispatcher passes workers only the environment they need); it writes
+// $HOME/claimed-<node> once it holds its run.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DOT } from '../../../hooks/claude/paths.mjs';
@@ -75,6 +78,12 @@ try {
   const card = await tool('graph_next_work', { graph, node, runner: 'stand-in' });
   at.claimed = Date.now();
   const run = card.run?.run_id || card.run?.id || card.run_id;
+  const holdFile = join(homedir(), 'stand-in-hold-ms');
+  const hold = existsSync(holdFile) ? Number(readFileSync(holdFile, 'utf8')) : 0;
+  if (hold > 0) {
+    writeFileSync(join(homedir(), `claimed-${node}`), String(run));
+    await new Promise((r) => setTimeout(r, hold));
+  }
   await tool('graph_report', { graph, node_id: card.node.node_id || card.node.id, run_id: run, status: 'succeeded', report: 'done by the stand-in', evidence: [] });
   at.reported = Date.now();
 } catch (e) {

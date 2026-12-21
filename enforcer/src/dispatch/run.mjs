@@ -1,6 +1,6 @@
 // @ts-nocheck TODO(typecheck): many inferred-shape errors from untyped option objects, not bugs; annotate with JSDoc when tightening
 // The dispatcher runtime: one pass (tick), reaping, the lease, pids.json, usage-limit and CI holds,
-// SIGTERM/SIGINT drain, and `main` (the `enforcer dispatch` entry).
+// signals (SIGTERM, SIGHUP: stop now and give the steps back; in the foreground a first SIGINT drains), and `main` (the `enforcer dispatch` entry).
 // Warm sessions and salvage live in the sibling modules. A stop is classified in stop.mjs (no model).
 import { spawnSync } from 'node:child_process';
 import { existsSync, chmodSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, appendFileSync } from 'node:fs';
@@ -68,6 +68,8 @@ import { writeLog, redactFile, redactLogsDir, pruneLogs, addSecret, addEnvSecret
 import { workerLogName } from './stranded.mjs';
 import { runAttributes } from './otel.mjs';
 import { heartbeatAction, readRunState, clearRunState, RUN_STATE_VAR, runReadState, workerRun } from '../graph/run-state.mjs';
+import { askStop, givenBackReport } from './give-back.mjs';
+import { DOUBLE_INTERRUPT_MS, foregroundOut, guardOutput, signalExit, signalsFor } from './foreground.mjs';
 
 /** Per-worker spend cap passed as --max-budget-usd unless the operator overrides it. */
 export const DEFAULT_MAX_BUDGET_USD = HEADLESS_PROFILE.spend.defaultMaxBudgetUsd;
@@ -236,6 +238,7 @@ export function defaultArgs(o = {}) {
     noRoutes: false,
     routeProbeTtl: DEFAULT_PROBE_TTL,
     routesEnv: null, // the environment the table's sources and token_env are read from (process.env when null)
+    foreground: false, // --foreground: a first SIGINT drains, a second stops now (foreground.mjs)
     ...o,
   };
 }
@@ -264,6 +267,8 @@ export function codexLandBase(node, repoRoot, repo, branchOf = defaultBranch) {
   }
   return ref ? String(ref).replace(/^origin\//, '') : 'main';
 }
+
+const IGNORE = () => {};
 
 export class Dispatcher {
   // credApi is v3: worker credentials are minted and revoked there, the graph service has no /agents routes.
@@ -312,7 +317,10 @@ export class Dispatcher {
     this.lastNodes = [];
     this.coldNext = new Set(); // node keys whose warm resume did not start: their next launch is cold
     this.attendNoted = 0;
-    this.terminating = null; // the signal name once SIGTERM/SIGINT arrived: an explicit state flag, not an exception
+    this.terminating = null; // the signal name once a stop-now signal arrived: an explicit state flag, not an exception
+    this.draining = false; // --foreground: a first Ctrl-C drains as the stop file does
+    this.interruptAt = 0;
+    this.stopRouteMissing = false; // the server has no cancel-request route: stopped runs are reported without asking (giveBack)
     this.wake = null;
   }
 
@@ -323,7 +331,12 @@ export class Dispatcher {
   }
 
   stopping() {
-    return existsSync(this.args.stopFile);
+    return this.draining || existsSync(this.args.stopFile);
+  }
+
+  /** Why this dispatcher is draining, for its log lines. */
+  drainWhy() {
+    return this.draining ? 'interrupted' : 'stop file present';
   }
 
   /** A worker exited: end the current sleep now (or the next one, when none is running) so the next pass reaps it and
@@ -351,9 +364,33 @@ export class Dispatcher {
   }
 
   requestTerminate(signame) {
-    if (this.terminating) return;
+    if (this.terminating) return; // a second stop-now signal (a closed pane sends SIGHUP twice) changes nothing
     this.terminating = signame;
     this.wake?.();
+  }
+
+  /**
+   * A signal. SIGTERM and SIGHUP (and SIGINT in the background) stop now: every worker is stopped and its step given back
+   * (shutdown). In the foreground the first SIGINT drains, as `enforcer dispatch stop` does: no new launches, running
+   * workers finish, then exit 0; a second within DOUBLE_INTERRUPT_MS stops now.
+   */
+  onSignal(sg) {
+    if (this.terminating) return;
+    if (sg === 'SIGINT' && this.args.foreground) {
+      const t = Date.now();
+      if (this.interruptAt && t - this.interruptAt <= DOUBLE_INTERRUPT_MS) {
+        this.requestTerminate(sg);
+        return;
+      }
+      this.interruptAt = t;
+      this.draining = true;
+      this.say(
+        `SIGINT: no new workers; ${this.workers.size} running worker(s) finish, then the dispatcher exits. Ctrl-C again within ${DOUBLE_INTERRUPT_MS / 1000} s stops them now and gives their steps back`,
+      );
+      this.wake?.();
+      return;
+    }
+    this.requestTerminate(sg);
   }
 
   // ---- reading the plan
@@ -417,7 +454,7 @@ export class Dispatcher {
     }
     if (this.stopping() && !this.drainSaid) {
       this.drainSaid = true;
-      this.say(`stop file present: draining; ${this.workers.size} worker(s) running (${[...this.workers.keys()].join(', ') || '-'}), no new launches`);
+      this.say(`${this.drainWhy()}: draining; ${this.workers.size} worker(s) running (${[...this.workers.keys()].join(', ') || '-'}), no new launches`);
     }
     if (this.stopping() || this.blocked) {
       if (chosen.length) this.say(`${this.blocked ? 'blocked' : 'stop file present'}: not launching ${chosen.map((n) => n.key).join(', ')}`);
@@ -1125,13 +1162,18 @@ export class Dispatcher {
       }
       if (w.cancelReported) return;
       w.cancelReported = true;
+      const by = w.hbStop.by; // a stop-now signal (giveBack), not a person's cancel
       try {
         await this.api.complete(this.g, w.node.id, runId, {
           status: 'cancelled',
           error: 'stopped',
-          data: { report: 'graph-dispatch stopped the worker: a person requested cancel.', runner: 'graph-dispatch' },
+          data: { report: by ? givenBackReport(by) : 'graph-dispatch stopped the worker: a person requested cancel.', runner: 'graph-dispatch' },
         });
-        this.say(`cancel requested: ${key} stopped -> run ${runId} cancelled; not relaunched this session`);
+        this.say(
+          by
+            ? `${by}: ${key} stopped -> run ${runId} cancelled (stopped); the step is given back`
+            : `cancel requested: ${key} stopped -> run ${runId} cancelled; not relaunched this session`,
+        );
       } catch (e) {
         this.say(`complete ${key} (cancelled) failed: ${e.message}`);
       }
@@ -1165,13 +1207,18 @@ export class Dispatcher {
     }
     if (state === 'cancel_requested') {
       this.stopped.add(w.key);
+      const by = w.hbStop.by; // a stop-now signal (giveBack), not a person's cancel
       try {
         await this.api.complete(this.g, w.node.id, w.runId, {
           status: 'cancelled',
           error: 'stopped',
-          data: { report: 'graph-dispatch stopped the lander: a person requested cancel.', runner: 'graph-dispatch' },
+          data: { report: by ? givenBackReport(by) : 'graph-dispatch stopped the lander: a person requested cancel.', runner: 'graph-dispatch' },
         });
-        this.say(`cancel requested: ${w.key} stopped -> run ${w.runId} cancelled; not relaunched this session`);
+        this.say(
+          by
+            ? `${by}: ${w.key} stopped -> run ${w.runId} cancelled (stopped); the step is given back`
+            : `cancel requested: ${w.key} stopped -> run ${w.runId} cancelled; not relaunched this session`,
+        );
       } catch (e) {
         this.say(`complete ${w.key} (cancelled) failed: ${e.message}`);
       }
@@ -1817,40 +1864,70 @@ export class Dispatcher {
     return reaped;
   }
 
-  /** Stop every worker (SIGTERM to its group, then SIGKILL), fail the runs they held open, record pids.json, clear the lease. */
+  /**
+   * Stop every worker now (SIGTERM to its group, then SIGKILL) and give its step back: the open run is asked to stop on the
+   * server and reported `cancelled` with the error `stopped` (giveBack), so the node is ready again with no failure
+   * counted. That holds on a server that cannot take the request too (giveBack). pids.json is written and the lease
+   * released whatever happens.
+   */
   async shutdown(why = 'SIGTERM') {
-    this.say(`${why}: stopping ${this.workers.size} worker(s)`);
-    for (const [key, w] of [...this.workers]) {
-      try {
-        if (alive(w.proc)) await killGroup(w.proc, Math.min(this.args.killGrace, 10) * 1000);
-        let runId = null;
-        if (w.kind !== 'merge' && !w.hbStop) await this.watchRunState(w);
-        if (w.hbStop) {
-          // stopped on a heartbeat answer: that answer decides the report, not the shutdown
-          if (!alive(w.proc)) await (w.kind === 'merge' ? this.finishStopped(w) : this.finishStoppedAgent(w, summarize(w.logPath, workerHarness(w))));
-          continue;
+    this.say(`${why}: stopping ${this.workers.size} worker(s) now and giving their steps back`);
+    try {
+      for (const [key, w] of [...this.workers]) {
+        try {
+          if (alive(w.proc)) await killGroup(w.proc, Math.min(this.args.killGrace, 10) * 1000);
+          let runId = null;
+          if (w.kind !== 'merge' && !w.hbStop) await this.watchRunState(w);
+          if (w.hbStop) {
+            // stopped on a heartbeat answer: that answer decides the report, not the shutdown
+            if (!alive(w.proc)) await (w.kind === 'merge' ? this.finishStopped(w) : this.finishStoppedAgent(w, summarize(w.logPath, workerHarness(w))));
+            continue;
+          }
+          if (w.kind === 'merge') runId = w.runId;
+          else {
+            const s = summarize(w.logPath, workerHarness(w));
+            const rs = readRunState(w.runState);
+            runId = s.reported || rs?.reported ? null : w.runId || rs?.run_id || s.run_id || null;
+          }
+          if (runId) await this.giveBack(w, runId, why);
+        } catch (e) {
+          this.say(`shutdown of ${key}: ${e.name}: ${e.message}`);
         }
-        if (w.kind === 'merge') runId = w.runId;
-        else {
-          const s = summarize(w.logPath, workerHarness(w));
-          runId = s.reported || readRunState(w.runState)?.reported ? null : s.run_id;
-        }
-        if (runId) {
-          await this.api.complete(this.g, w.node.id, runId, {
-            status: 'failed',
-            data: { runner: 'graph-dispatch' },
-            error: `graph-dispatch: orphaned: the dispatcher received ${why} and stopped the worker`,
-          });
-          this.say(`failed orphan run ${runId} of ${key}`);
-        }
-      } catch (e) {
-        this.say(`shutdown of ${key}: ${e.name}: ${e.message}`);
+      }
+    } finally {
+      this.workers.clear();
+      if (this.state) sweepWorkerFiles(this.state);
+      this.writePids();
+      await this.lease.release();
+    }
+  }
+
+  /**
+   * A stopped worker's open run, given back: ask the server to stop it, then report it `cancelled` with the error
+   * `stopped` (finishStoppedAgent and finishStopped, as for a person's stop). The report is what gives the node back: the
+   * hosted service and Graph Watch Lite give a node back as ready on a `cancelled` report whose error is `stopped`,
+   * whether or not a cancel was requested (enforcer-dag ReportGivesBack; Lite v0.1.18 has no cancel-request route and does
+   * so). So a server that has no route, or refuses the request, still gets the report, and the step is not failed as
+   * orphaned (which spends one of its attempts). Only a run the server says had already ended is left alone.
+   */
+  async giveBack(w, runId, why) {
+    if (!this.stopRouteMissing) {
+      const r = await askStop(this.api, this.g, w.node.id, runId);
+      if (r.missing) {
+        this.stopRouteMissing = true;
+        this.say(
+          'this server has no cancel-request route: reporting each stopped run cancelled (stopped) without asking, which gives its step back all the same',
+        );
+      } else if (!r.asked) {
+        this.say(`could not ask the server to stop run ${runId} of ${w.key} (${r.why}); reporting it cancelled (stopped) all the same`);
+      } else if (!r.delivered) {
+        this.say(`${why}: ${w.key} stopped; run ${runId} had already ended, nothing to report`);
+        return;
       }
     }
-    this.workers.clear();
-    if (this.state) sweepWorkerFiles(this.state);
-    this.writePids();
-    await this.lease.release();
+    w.runId = runId;
+    w.hbStop = { state: 'cancel_requested', by: why };
+    await (w.kind === 'merge' ? this.finishStopped(w) : this.finishStoppedAgent(w, summarize(w.logPath, workerHarness(w))));
   }
 
   // ---- run
@@ -1858,9 +1935,13 @@ export class Dispatcher {
     const a = this.args;
     const handlers = {};
     if (!a.dryRun) {
-      for (const sg of ['SIGTERM', 'SIGINT']) {
-        handlers[sg] = () => this.requestTerminate(sg);
-        process.on(sg, handlers[sg]);
+      for (const sg of signalsFor()) {
+        handlers[sg] = () => this.onSignal(sg);
+        try {
+          process.on(sg, handlers[sg]);
+        } catch {
+          delete handlers[sg]; // a signal this platform cannot listen for
+        }
       }
     }
     try {
@@ -1882,17 +1963,28 @@ export class Dispatcher {
           this.say(`removed a stale stop file at startup: ${a.stopFile}`);
         }
       }
-      const rc = await this._run();
+      let rc;
+      try {
+        rc = await this._run();
+      } catch (e) {
+        if (this.terminating) await this.shutdown(this.terminating); // a stop-now still stops the workers and frees the lease
+        throw e;
+      }
       if (this.terminating) {
         await this.shutdown(this.terminating);
-        return this.terminating === 'SIGTERM' ? 143 : 130;
+        return signalExit(this.terminating);
       }
       if ((rc === 1 || rc === 3) && this.workers.size) await this.shutdown(`exit ${rc}`);
       if (!a.dryRun && !this.workers.size) rmSync(join(this.state, 'pids.json'), { force: true });
       return rc;
     } finally {
       this.stopUsageTicker();
-      for (const [sg, h] of Object.entries(handlers)) process.off(sg, h);
+      for (const [sg, h] of Object.entries(handlers)) {
+        process.off(sg, h);
+        // in the foreground a signal can still come after the stop (a closed pane sends SIGHUP twice, a person presses
+        // Ctrl-C again): it must not kill the process on its way out with the signal's default action
+        if (a.foreground) process.on(sg, IGNORE);
+      }
     }
   }
 
@@ -2084,7 +2176,7 @@ export class Dispatcher {
           this.say(`drained after BLOCKED; exiting 2 (peak ${this.peak})`);
           return 2;
         }
-        this.say(`drained: stop file present and no worker running; exiting (peak ${this.peak})`);
+        this.say(`drained: ${this.drainWhy()} and no worker running; exiting (peak ${this.peak})`);
         return 0;
       }
       const busy = nodes.some((n) => n.status === 'running' && !lapsed(n));
@@ -2202,6 +2294,7 @@ const OPTS = {
   'check-acceptance': { type: 'boolean' },
   'warm-max-nodes': { type: 'string' },
   'warm-max-age': { type: 'string' },
+  foreground: { type: 'boolean' },
 };
 
 /** argv -> args object (throws Error with a usage message on bad input). */
@@ -2292,6 +2385,7 @@ export function parseDispatchArgs(argv, env = process.env) {
     // accepted from the Python front door. Classification does not wait out a grace period and does not call a model.
     triageGrace,
     triageModel: v['triage-model'] || null,
+    foreground: !!v.foreground,
   };
 }
 
@@ -2331,8 +2425,11 @@ export async function main(argv, env = process.env) {
   const { headers } = await import('../preflight.mjs');
   const { api, credApi } = await dispatchClients(env, headers);
   if (!args.dryRun) mkdirSync(args.stateDir, { recursive: true, mode: 0o700 });
+  // --foreground: the readable log to the terminal and to dispatcher.out, and a terminal that goes away (EIO, EPIPE) is
+  // not a crash; the files carry on (foreground.mjs)
+  const out = args.foreground && !args.dryRun ? foregroundOut(args.stateDir, { guard: guardOutput() }) : undefined;
   try {
-    return await new Dispatcher(api, args, undefined, credApi).run();
+    return await new Dispatcher(api, args, out, credApi).run();
   } catch (e) {
     process.stderr.write(`graph-dispatch: ${e.message}\n`);
     return e instanceof APIError ? 1 : 2;

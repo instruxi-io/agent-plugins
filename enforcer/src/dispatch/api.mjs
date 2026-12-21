@@ -151,6 +151,16 @@ export class API {
     const d = await this.call('POST', `/graphs/${g}/nodes/${n}/runs/${r}/heartbeat`, { usage }); // api-used: sends usage; reads data.state; headers X-Graph-Client
     return { ...d, state: d.state ?? d.data?.state };
   }
+  /**
+   * Ask a run to stop (the hosted service and Graph Watch Lite serve the same route): the server notes the request, and
+   * a `cancelled` report with the error `stopped` then gives the node back as ready, with no failure counted (enforcer-dag
+   * rule 3). The answer's `delivered` is false when the run had already ended. A server without the route answers 404
+   * route_not_supported or 405 (usageRouteMissing).
+   */
+  async cancelRequest(g, n, r) {
+    const d = await this.call('POST', `/graphs/${g}/nodes/${n}/runs/${r}/cancel-request`, {}); // api-used: reads data.delivered
+    return d?.data || {};
+  }
   // api-used: sends status,evidence,data,error,pr
   complete(g, n, r, body) {
     return this.call('POST', `/graphs/${g}/nodes/${n}/runs/${r}/complete`, body);
