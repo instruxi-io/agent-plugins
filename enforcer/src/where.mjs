@@ -9,6 +9,11 @@
 //     key are already the app's: that pair wins);
 //   - a server that is the loopback address on the live app's port, with no key in the environment, takes the app's
 //     token file too. A project whose graph.json names http://127.0.0.1:7717 then works with nothing exported.
+// Any other loopback server (a dev server on its own port) is used as named, with its own credential: the key a
+// project's graph.json names in api_key_env (never the usual server's ENFORCER_API_KEY or GRAPH_API_KEY), else what the
+// environment and the saved sign-in give. It is refused only when run.json says that very port is the app's and the
+// check failed (a stale file, another instance, something else on the port): the app's token is then not read, and
+// the person is told why.
 // The token file is read only after src/lite-local.mjs checkLite passed: the port is run.json's, its process is alive,
 // and the server on the port answers as that instance of Graph Watch Lite. It is sent to that address only.
 import { BASE_URL_VAR, envBaseUrl, originOf, resolveConfig } from './config.mjs';
@@ -20,6 +25,8 @@ import { projectConfig } from './project-config.mjs';
 export const LITE_TOKEN_LABEL = 'Lite token file';
 export const LITE_FLAG = '--lite';
 const GRAPH_JSON = '.enforcer/graph.json';
+// the keys of the usual server: a project's graph.json naming another server does not get them, and cannot ask for them
+const USUAL_KEYS = ['ENFORCER_API_KEY', 'GRAPH_API_KEY'];
 
 const sameServer = (a, b) => originOf(a) !== null && originOf(a) === originOf(b);
 const trim = (u) => String(u).replace(/\/+$/, '');
@@ -57,10 +64,11 @@ export async function liteKeyFor(base, { env = process.env, fetchImpl = globalTh
 
 /**
  * The resolution, without the secret:
- *   {graph, graphSource, server, serverSource, credential: {source, file}, lite, liteToken, fromProject, dropEnvKey, error}
- * `lite` is checkLite's answer when the app was asked about (else null); `liteToken` says the app's token file is the
- * credential; `error` is set when the server named cannot be used (--lite with no app running, a graph.json naming a
- * loopback port the app does not hold).
+ *   {graph, graphSource, server, serverSource, credential: {source, file}, lite, liteToken, fromProject, dropEnvKey, keyVar, error}
+ * `lite` is checkLite's answer when the app was asked about and the server named is its port or --lite (else null);
+ * `liteToken` says the app's token file is the credential; `keyVar` names the variable a project's graph.json gives as
+ * the key source, when that is the credential; `error` is set when the server named cannot be used (--lite with no app
+ * running, a graph.json naming the port run.json gives the app when the app fails the check).
  */
 export async function resolveServer({ lite = false, graph = null, env = process.env, cwd = process.cwd(), fetchImpl = globalThis.fetch } = {}) {
   const proj = projectConfig(cwd, env);
@@ -74,6 +82,7 @@ export async function resolveServer({ lite = false, graph = null, env = process.
     liteToken: false,
     fromProject: false,
     dropEnvKey: false,
+    keyVar: /** @type {string|null} */ (null),
     error: /** @type {string|null} */ (null),
   };
   const envBase = envBaseUrl(env);
@@ -96,16 +105,26 @@ export async function resolveServer({ lite = false, graph = null, env = process.
     // a key in the environment belongs to the environment's server (or, with no base URL there, the saved one): a
     // graph.json naming a loopback port does not make it the app's, so the app is asked about whatever it holds
     if (port !== null && (fromProject || !envKey(env))) {
-      out.lite = await checkLite({ env, port, fetchImpl });
-      if (out.lite.running) {
-        out.server = out.lite.baseUrl;
+      const check = await checkLite({ env, port, fetchImpl });
+      if (check.running) {
+        out.lite = check;
+        out.server = check.baseUrl;
         out.liteToken = true;
-      } else if (fromProject) return { ...out, error: `${out.serverSource} names ${out.server}, but ${out.lite.reason}` };
+      } else if (check.port === port) {
+        // run.json says this port is the app's and the app failed the check: whatever is there is not sent its token
+        out.lite = check;
+        if (fromProject) return { ...out, error: `${out.serverSource} names ${out.server}, but ${check.reason}` };
+      }
+      // any other loopback server is not the app's: used as named, with its own credential
     }
     // a key exported for the usual server is not sent to the one a project's graph.json names instead
     if (fromProject && !out.liteToken && envKey(env) && !sameServer(out.server, resolveConfig({ env }).baseUrl)) out.dropEnvKey = true;
+    // the key source the project names for its own server
+    if (fromProject && !out.liteToken && proj.apiKeyEnv && !USUAL_KEYS.includes(proj.apiKeyEnv) && (env[proj.apiKeyEnv] || '').trim())
+      out.keyVar = proj.apiKeyEnv;
   }
   if (out.liteToken) out.credential = { source: LITE_TOKEN_LABEL, file: out.lite.tokenFile };
+  else if (out.keyVar) out.credential = { source: `${out.keyVar} (named by graph.json)`, file: null };
   else {
     const e = { ...env };
     if (out.dropEnvKey) delete e.ENFORCER_API_KEY;
@@ -124,6 +143,13 @@ export async function applyServer(res, env = process.env) {
   if (res.error) throw new Error(res.error);
   if (res.server && (res.liteToken || res.serverSource === LITE_FLAG || res.fromProject)) env[BASE_URL_VAR] = res.server;
   if (res.dropEnvKey) delete env.ENFORCER_API_KEY;
+  if (res.keyVar) {
+    const key = (env[res.keyVar] || '').trim();
+    env[BASE_URL_VAR] = res.server;
+    env.ENFORCER_API_KEY = key;
+    const { addSecret } = await import('./dispatch/logs.mjs');
+    addSecret(key);
+  }
   if (res.liteToken) {
     const key = readLiteToken(res.lite);
     env[BASE_URL_VAR] = res.server;

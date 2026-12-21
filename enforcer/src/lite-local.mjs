@@ -7,7 +7,7 @@
 // macOS, %AppData% on Windows). run.json is {pid, port, started_at, version}, plus `instance` on a Lite that has it; the
 // app's open Health call (POST /gwlite.v1.SystemService/Health, Connect JSON) answers {status} and, on that Lite, the
 // same `instance`.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 
@@ -85,6 +85,45 @@ export function pidAlive(pid) {
   }
 }
 
+/**
+ * Whether the process `pid` holds a listening TCP socket on `port`: true or false where the system can say (Linux, from
+ * /proc: the socket inodes among the process's open files, against the process's own listening table), null where it
+ * cannot (another platform, or a process whose files we may not read). run.json's pid is then tied to the port.
+ */
+export function pidHoldsPort(pid, port, { platform = process.platform, procDir = '/proc' } = {}) {
+  if (platform !== 'linux') return null;
+  try {
+    const inodes = new Set();
+    for (const fd of readdirSync(`${procDir}/${pid}/fd`)) {
+      let link = '';
+      try {
+        link = readlinkSync(`${procDir}/${pid}/fd/${fd}`);
+      } catch {
+        continue; // closed since the listing
+      }
+      const m = /^socket:\[(\d+)\]$/.exec(link);
+      if (m) inodes.add(m[1]);
+    }
+    const hex = Number(port).toString(16).toUpperCase().padStart(4, '0');
+    for (const table of ['tcp', 'tcp6']) {
+      let text = '';
+      try {
+        text = readFileSync(`${procDir}/${pid}/net/${table}`, 'utf8');
+      } catch {
+        continue; // no IPv6 on this machine
+      }
+      // sl local_address rem_address st tx:rx tr:when retrnsmt uid timeout inode ...; st 0A is LISTEN
+      for (const line of text.split('\n').slice(1)) {
+        const c = line.trim().split(/\s+/);
+        if (c[3] === '0A' && c[1]?.endsWith(`:${hex}`) && inodes.has(c[9])) return true;
+      }
+    }
+    return false;
+  } catch {
+    return null;
+  }
+}
+
 /** The loopback address the app listens on, for a port. */
 export const liteBaseUrl = (port) => `http://127.0.0.1:${port}`;
 
@@ -135,8 +174,11 @@ export async function liteHealth(port, { fetchImpl = globalThis.fetch, timeoutMs
 /**
  * The check from plan section 5.3, before the token is read: run.json names a process that is alive, the port asked
  * about (when one is) is run.json's, and the server on that port answers as Graph Watch Lite. When run.json carries an
- * instance id the answer must carry the same one; when it carries none (a Lite older than the id), the process, the
- * port and the Lite answer are all there is, and `verified` says so ('older' rather than 'instance').
+ * instance id the answer must carry the same one. When it carries none (a Lite older than the id, graphwatch-lite WP0.8;
+ * the releases up to v0.1.18), nothing ties that answer to this run.json, so the process it names must also hold the
+ * port where the system can say so (pidHoldsPort: Linux), and `verified` says 'older' rather than 'instance'. Elsewhere
+ * an older Lite is accepted on the live process, the port and the Lite answer alone. That is a decision made for the
+ * Lites already out: drop the fallback when a Lite without the id is no longer supported.
  *
  * Returns {home, runFile, tokenFile, running, verified: 'instance'|'older'|null, port, pid, version, baseUrl, reason}.
  * `running` true means the token may be read and sent to `baseUrl`, and nowhere else.
@@ -148,6 +190,7 @@ export async function checkLite({
   platform = process.platform,
   home = null,
   alive = pidAlive,
+  holds = pidHoldsPort,
 } = {}) {
   const dir = liteHome({ env, platform, home });
   const out = {
@@ -180,6 +223,11 @@ export async function checkLite({
   if (run.instance && h.instance !== run.instance)
     return { ...out, reason: `the server on port ${run.port} is another instance than the one ${LITE_RUN_FILE} names` };
   if (!run.instance && h.instance) return { ...out, reason: `the server on port ${run.port} names an instance and ${LITE_RUN_FILE} names none` };
+  if (!run.instance && holds(run.pid, run.port, { platform }) === false)
+    return {
+      ...out,
+      reason: `the server on port ${run.port} is not held by process ${run.pid}, which ${LITE_RUN_FILE} names, so it is not the app ${LITE_RUN_FILE} describes`,
+    };
   return { ...out, running: true, verified: run.instance ? 'instance' : 'older', baseUrl: liteBaseUrl(run.port) };
 }
 
@@ -192,4 +240,23 @@ export function readLiteToken(check) {
   const t = readFileSync(check.tokenFile, 'utf8').trim();
   if (!t) throw new Error(`Graph Watch Lite's token file is empty (${check.tokenFile})`);
   return t;
+}
+
+/**
+ * The token file of the app when `base` is its address (loopback, run.json's port, its process alive), else null. Reads
+ * run.json only, never the token, and asks the network nothing: for the commands printed for a person, whose own shell
+ * reads the file (src/dispatch/server.mjs graphwatch).
+ */
+export function liteTokenFileFor(base, { env = process.env, platform = process.platform, home = null, alive = pidAlive } = {}) {
+  const port = loopbackPort(base);
+  const dir = port === null ? null : liteHome({ env, platform, home });
+  if (!dir) return null;
+  const { runFile, tokenFile } = liteFiles(dir, platform);
+  let run;
+  try {
+    run = parseRunInfo(readFileSync(runFile, 'utf8'));
+  } catch {
+    return null;
+  }
+  return !('error' in run) && run.port === port && alive(run.pid) ? tokenFile : null;
 }

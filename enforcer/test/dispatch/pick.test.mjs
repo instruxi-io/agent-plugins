@@ -130,6 +130,30 @@ test('listGraphs (hosted): one list read with progress and work counts, no node 
   );
 });
 
+test('listGraphs (hosted): a graph waiting on a person is counted from the work counts it came with, with no further reads', async () => {
+  const api = stubApi({
+    list: [
+      {
+        id: 'W',
+        name: 'Waiting',
+        lifecycle: 'terminal',
+        progress: { done: 1, live: 4 },
+        work_counts: { ready: 0, running: 0, gates: 1, needs_me: 0, held: 1 },
+      },
+      { id: 'Z', name: 'Stuck', lifecycle: 'terminal', progress: { done: 1, live: 4 }, work_counts: { ready: 0, running: 0, gates: 0, needs_me: 0 } },
+    ],
+  });
+  const rows = await listGraphs(api);
+  assert.deepEqual(api.calls, ['graphs:true'], 'one list request, however many graphs wait');
+  assert.deepEqual(
+    rows.map((r) => [r.id, r.state]),
+    [
+      ['W', 'needs you'],
+      ['Z', 'waiting'],
+    ],
+  );
+});
+
 test("listGraphs (Graph Watch Lite): a 400 on the includes reads the plain list, then each graph's nodes", async () => {
   const api = stubApi({
     lite: true,

@@ -16,7 +16,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // no model: without --model each node runs on its tier's model (TIER_MODEL) or its route's, never a forced sonnet
 export const DEFAULTS = { workers: 3, warm: 'off', handoff: 'on' };
 export const HELP = `usage: enforcer dispatch <graph> [--lite] [--workers N] [--model M] [--repo-root dir] [--worker-rules on|off] [--context on|off] [--allow-lint-warnings]   preflight, then start the dispatcher in the background
-       enforcer dispatch list [--json]                                                 the graphs on this server: name, id, lifecycle/state, steps left (running and ready first)
+       enforcer dispatch list [--json] [--lite]                                        the graphs on this server: name, id, lifecycle/state, steps left (running and ready first)
        enforcer dispatch                                                               on a terminal: pick a graph from that list (up/down, Enter; q or Esc cancels), then start it
        enforcer dispatch status [<graph>] [--json] [--lite]                            what it is doing and what it needs from you (--json: the same, for a program to read)
        enforcer dispatch prune [--yes] [--repo-root dir]                               list (or with --yes remove) worktrees whose PR merged and no live worker holds
@@ -381,7 +381,7 @@ export async function collectStatus(graph, env = process.env) {
   const retryKeys = new Set(retrying.map((r) => r.key));
   const failed = open.filter((n) => n.status === 'failed' && !retryKeys.has(n.key));
   // how a person answers on this server: graphwatch pointed at it, or the app when it takes no decisions over its API
-  const gw = graphwatch(server);
+  const gw = graphwatch(server, env);
   let instead = null;
   if (needsYou.length && !isHosted(server) && !(await takesDecisions((m, p) => api.call(m, p), graph))) instead = answerInApp(server);
   return {

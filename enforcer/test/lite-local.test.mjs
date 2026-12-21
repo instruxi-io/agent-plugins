@@ -10,13 +10,25 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkLite, liteHealth, liteHome, loopbackPort, parseRunInfo, readLiteToken, userConfigDir } from '../src/lite-local.mjs';
+import {
+  checkLite,
+  liteHealth,
+  liteHome,
+  liteTokenFileFor,
+  loopbackPort,
+  parseRunInfo,
+  pidHoldsPort,
+  readLiteToken,
+  userConfigDir,
+} from '../src/lite-local.mjs';
+import { graphwatch } from '../src/dispatch/server.mjs';
 import { LITE_TOKEN_LABEL, applyServer, resolveServer, useServer, whereInfo, whereText } from '../src/where.mjs';
 import { scrubSecrets } from '../src/dispatch/logs.mjs';
 import { findConfigLite } from '../src/graph/hooks/common.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TOKEN = 'lite-token-0123456789abcdef';
+const LITE_HEALTH = '/gwlite.v1.SystemService/Health';
 const tmp = () => mkdtempSync(join(tmpdir(), 'lite-local-'));
 
 /** A fake Lite home: run.json (pid, port, optional instance) and the token file. */
@@ -32,11 +44,13 @@ function liteDir({ pid = process.pid, port, instance = null, token = TOKEN } = {
 
 /**
  * A server on 127.0.0.1 that records every request (method, path, headers, body). `lite`: it answers the app's Health
- * call ({status:'ok'}, plus `instance` when given) and the graph API only for the token. Otherwise it is something else
- * on the port: 404 for everything.
+ * call ({status:'ok'}, plus `instance` when given) and the graph API only for the token; with `gate` it holds a plan of
+ * one gate on the frontier (graph g1). `devKey`: a server of its own that is not Lite (404 to Health) and answers the
+ * graph list only for that key. Otherwise it is something else on the port: 404 for everything.
  */
-async function server({ lite = false, instance = null } = {}) {
+async function server({ lite = false, instance = null, devKey = null, gate = false } = {}) {
   const seen = [];
+  const node = { id: 'n-ship', key: 'ship_gate', type: 'gate', status: 'active', title: 'Ship it?', data: { options: ['ship', 'hold'], proceed: ['ship'] } };
   const srv = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));
@@ -46,9 +60,16 @@ async function server({ lite = false, instance = null } = {}) {
         res.writeHead(code, { 'content-type': 'application/json' });
         res.end(JSON.stringify(b));
       };
+      if (devKey) {
+        if (req.headers['x-api-key'] !== devKey) return send(req.url === LITE_HEALTH ? 404 : 401, { error: 'not here' });
+        return req.url.startsWith('/api/v1/graph/graphs') ? send(200, { data: [] }) : send(404, { error: 'not here' });
+      }
       if (!lite) return send(404, { error: 'not here' });
-      if (req.method === 'POST' && req.url === '/gwlite.v1.SystemService/Health') return send(200, { status: 'ok', ...(instance ? { instance } : {}) });
+      if (req.method === 'POST' && req.url === LITE_HEALTH) return send(200, { status: 'ok', ...(instance ? { instance } : {}) });
       if (req.headers['x-api-key'] !== TOKEN) return send(401, { error: { code: 'unauthenticated' } });
+      if (gate && req.url.startsWith('/api/v1/graph/graphs/g1/nodes/')) return send(405, { error: 'method_not_allowed' });
+      if (gate && req.url.startsWith('/api/v1/graph/graphs/g1/nodes')) return send(200, { data: [node], meta: { total: 1 } });
+      if (gate && req.url.startsWith('/api/v1/graph/graphs/g1/frontier')) return send(200, { data: [node] });
       if (req.url.startsWith('/api/v1/graph/graphs')) return req.url.includes('include=') ? send(400, { error: 'bad_query' }) : send(200, { data: [] });
       return send(404, { error: 'route_not_supported' });
     });
@@ -193,6 +214,52 @@ test('instance: run.json and the Health answer must name the same one; none on e
   }
 });
 
+test('an older Lite (no instance in run.json): its process must hold the port, where the system can say', async () => {
+  const s = await server({ lite: true });
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    // the checks as their own: run.json's process holds the port, does not, or cannot be told
+    for (const [holds, running] of [
+      [() => true, true],
+      [() => null, true],
+      [() => false, false],
+    ]) {
+      const c = await checkLite({ env: { GWLITE_HOME: liteDir({ port: s.port }) }, holds });
+      assert.equal(c.running, running);
+      if (running) assert.equal(c.verified, 'older');
+      else assert.match(c.reason, /is not held by process \d+, which run\.json names/);
+    }
+    // an instance id is the proof: the process is not asked about
+    const withId = await server({ lite: true, instance: 'inst-A' });
+    try {
+      const c = await checkLite({ env: { GWLITE_HOME: liteDir({ port: withId.port, instance: 'inst-A' }) }, holds: () => false });
+      assert.equal(c.running, true);
+      assert.equal(c.verified, 'instance');
+    } finally {
+      await withId.close();
+    }
+    assert.equal(pidHoldsPort(process.pid, s.port, { platform: 'darwin' }), null);
+    assert.equal(pidHoldsPort(process.pid, s.port, { procDir: join(tmp(), 'no-proc') }), null);
+    if (process.platform === 'linux') {
+      // on this system, for real: this process holds the app's port; another live process does not
+      assert.equal(pidHoldsPort(process.pid, s.port), true);
+      assert.equal(pidHoldsPort(other.pid, s.port), false);
+      const mine = await checkLite({ env: { GWLITE_HOME: liteDir({ port: s.port }) } });
+      assert.equal(mine.running, true);
+      // a run.json written for some other process, with a live pid, in front of a Lite it never started: refused, token not read
+      const borrowed = await checkLite({ env: { GWLITE_HOME: liteDir({ pid: other.pid, port: s.port }) } });
+      assert.equal(borrowed.running, false);
+      assert.match(borrowed.reason, /not held by process/);
+      assert.throws(() => readLiteToken(borrowed), /not verified/);
+      const r = await resolveServer({ lite: true, env: { GWLITE_HOME: liteDir({ pid: other.pid, port: s.port }) }, cwd: tmp() });
+      assert.match(r.error, /--lite: .*not held by process/);
+    }
+  } finally {
+    other.kill();
+    await s.close();
+  }
+});
+
 test('--lite and nothing exported: the app address and its token file; the key reaches env (as an export would) and log redaction', async () => {
   const s = await server({ lite: true, instance: 'i1' });
   const cfgHome = tmp();
@@ -277,6 +344,116 @@ test('a graph.json naming a loopback port the app does not hold is refused, not 
     assert.ok(!other.seen.some((x) => JSON.stringify(x.headers).includes('hosted-key-456')));
   } finally {
     await other.close();
+  }
+});
+
+/** A project directory whose .enforcer/graph.json says `cfg`. */
+function project(cfg) {
+  const cwd = tmp();
+  mkdirSync(join(cwd, '.enforcer'));
+  writeFileSync(join(cwd, '.enforcer', 'graph.json'), JSON.stringify(cfg));
+  return cwd;
+}
+
+test('a graph.json naming a loopback server that is not the app is used as named, with the key it names; every dispatch command works there', async () => {
+  const lite = await server({ lite: true });
+  const dev = await server({ devKey: 'dev-key-789' });
+  try {
+    const home = liteDir({ port: lite.port });
+    const devUrl = `http://127.0.0.1:${dev.port}`;
+    const cwd = project({ graph_id: 'gd', base_url: devUrl, api_key_env: 'GRAPH_DEV_KEY' });
+    const env = { GWLITE_HOME: home, GRAPH_DEV_KEY: 'dev-key-789', ENFORCER_API_KEY: 'hosted-key-456' };
+    const r = await resolveServer({ env, cwd });
+    assert.equal(r.error, null);
+    assert.equal(r.server, devUrl);
+    assert.equal(r.liteToken, false);
+    assert.equal(r.credential.source, 'GRAPH_DEV_KEY (named by graph.json)');
+    assert.equal(r.dropEnvKey, true, "the key exported for the usual server is not the dev server's");
+    assert.ok(!JSON.stringify(r).includes('dev-key-789'), 'the resolution never carries the secret');
+    const applied = await applyServer(r, { ...env });
+    assert.equal(applied.ENFORCER_BASE_URL, devUrl);
+    assert.equal(applied.ENFORCER_API_KEY, 'dev-key-789');
+    assert.equal(scrubSecrets('key dev-key-789 here')[0], 'key [redacted:secret] here');
+    // the app is reported as it is, on its own port, not as "port not Lite's"
+    const w = await whereInfo({ env, cwd });
+    assert.equal(w.error, null);
+    assert.equal(w.server, devUrl);
+    assert.equal(w.lite.running, true);
+    assert.equal(w.lite.port, lite.port);
+    // no key named, or the one it names is not set: only what the environment gives the usual server, which it does not get
+    const noKey = await resolveServer({ env: { GWLITE_HOME: home }, cwd });
+    assert.equal(noKey.error, null);
+    assert.equal(noKey.credential.source, 'none');
+    assert.equal(noKey.keyVar, null);
+    // the usual server's own variables cannot be named as its key
+    const usual = project({ graph_id: 'gd', base_url: devUrl, api_key_env: 'ENFORCER_API_KEY' });
+    const u = await resolveServer({ env, cwd: usual });
+    assert.equal(u.keyVar, null);
+    assert.equal(u.credential.source, 'none');
+    // end to end: list, and status of another graph, are not refused; the dev server gets its key and nothing else's
+    const list = await enforcer(['dispatch', 'list'], { env: { ...env, ENFORCER_CONFIG_HOME: tmp() }, cwd });
+    assert.equal(list.code, 0, list.stdout + list.stderr);
+    assert.match(list.stdout, new RegExp(`no graphs on http://127\\.0\\.0\\.1:${dev.port}`));
+    const graphCalls = dev.seen.filter((x) => x.path.startsWith('/api/v1/graph/'));
+    assert.ok(graphCalls.length >= 1 && graphCalls.every((x) => x.headers['x-api-key'] === 'dev-key-789'));
+    const other = await enforcer(['dispatch', 'status', 'some-other-graph'], { env: { ...env, ENFORCER_CONFIG_HOME: tmp() }, cwd });
+    assert.doesNotMatch(other.stderr, /graph\.json names/, other.stdout + other.stderr);
+    assert.ok(!dev.seen.some((x) => JSON.stringify(x.headers).includes('hosted-key-456') || JSON.stringify(x.headers).includes(TOKEN)));
+    assert.equal(lite.seen.filter((x) => x.path.startsWith('/api/v1/graph/')).length, 0, 'the app was not asked for graphs');
+  } finally {
+    await lite.close();
+    await dev.close();
+  }
+});
+
+test('a graph.json naming a loopback port when no app runs, or when run.json names that very port but its process has ended', async () => {
+  const dev = await server({ devKey: 'dev-key-789' });
+  try {
+    const devUrl = `http://127.0.0.1:${dev.port}`;
+    const cwd = project({ graph_id: 'gd', base_url: devUrl });
+    // no app at all: the port is somebody's own server, used as named
+    const none = await resolveServer({ env: { GWLITE_HOME: tmp() }, cwd });
+    assert.equal(none.error, null);
+    assert.equal(none.server, devUrl);
+    // run.json says the port is the app's, and its process has ended: refused, and nothing is sent the app's token
+    const stale = await resolveServer({ env: { GWLITE_HOME: liteDir({ pid: deadPid(), port: dev.port }) }, cwd });
+    assert.match(stale.error, /graph\.json names http:\/\/127\.0\.0\.1:\d+, but Graph Watch Lite is not running/);
+    assert.equal(dev.seen.length, 0);
+  } finally {
+    await dev.close();
+  }
+});
+
+test('the commands printed for a person reach the app with its key by path, never its value', async () => {
+  const s = await server({ lite: true, gate: true });
+  try {
+    const home = liteDir({ port: s.port });
+    const base = `http://127.0.0.1:${s.port}`;
+    const gw = graphwatch(base, { GWLITE_HOME: home });
+    assert.equal(gw, `ENFORCER_BASE_URL=${base} GRAPH_BASE_URL=${base} ENFORCER_API_KEY="$(cat '${join(home, 'token')}')" graphwatch`);
+    assert.ok(!gw.includes(TOKEN));
+    assert.equal(liteTokenFileFor(`http://localhost:${s.port}`, { env: { GWLITE_HOME: home } }), join(home, 'token'));
+    // not the app's address, or the app is not there: no key to name
+    assert.equal(graphwatch('http://127.0.0.1:1', { GWLITE_HOME: home }), 'ENFORCER_BASE_URL=http://127.0.0.1:1 GRAPH_BASE_URL=http://127.0.0.1:1 graphwatch');
+    assert.equal(liteTokenFileFor(base, { env: { GWLITE_HOME: liteDir({ pid: deadPid(), port: s.port }) } }), null);
+    assert.equal(liteTokenFileFor('https://self.example', { env: { GWLITE_HOME: home } }), null);
+    // end to end: `status --lite`, nothing exported
+    const cfgHome = tmp();
+    const r = await enforcer(['dispatch', 'status', 'g1', '--lite'], { env: { GWLITE_HOME: home, ENFORCER_CONFIG_HOME: cfgHome }, cwd: cfgHome });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.ok(!r.stdout.includes(TOKEN) && !r.stderr.includes(TOKEN));
+    const m = /answer: ! (.*) decide g1 ship_gate ship\|hold --note "<why>"/.exec(r.stdout);
+    assert.ok(m, r.stdout);
+    assert.equal(m[1], gw);
+    const j = await enforcer(['dispatch', 'status', 'g1', '--json', '--lite'], { env: { GWLITE_HOME: home, ENFORCER_CONFIG_HOME: cfgHome }, cwd: cfgHome });
+    assert.equal(JSON.parse(j.stdout).needs_you[0].answer, `${gw} decide g1 ship_gate ship|hold --note "<why>"`);
+    // the printed prefix, run by a shell, gives graphwatch the app's key
+    if (process.platform !== 'win32') {
+      const sh = spawnSync('sh', ['-c', `${m[1].replace(/ graphwatch$/, '')} sh -c 'printf %s "$ENFORCER_API_KEY"'`], { encoding: 'utf8' });
+      assert.equal(sh.stdout, TOKEN);
+    }
+  } finally {
+    await s.close();
   }
 });
 

@@ -123,8 +123,10 @@ export async function listGraphs(api) {
         counts = null;
       }
     }
-    // where "needs you" decides the row's state (nothing running or ready, steps left), it is the one list status counts
-    if (counts && i < NODE_READ_CAP && !counts.running && !counts.ready && counts.left !== 0 && !counts.complete) {
+    // counts read from the nodes (a server without work counts) say "needs you" from the one list status counts, where it
+    // decides the row's state (nothing running or ready, steps left). A server's own work counts already include the
+    // gates, the review rows and the held entries: no further reads for those rows.
+    if (nodes && counts && !counts.running && !counts.ready && counts.left !== 0 && !counts.complete) {
       const n = await needsYouCount(api, g.id, nodes);
       if (n !== null) counts = { ...counts, needsYou: n };
     }

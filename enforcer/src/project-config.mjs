@@ -64,10 +64,15 @@ export function findProjectConfigFile(start) {
   }
 }
 
-/** The project's graph config, guarded: {file, graphId, baseUrl} ('' for what it does not say or may not say). */
+/** The project's graph config, guarded: {file, graphId, baseUrl, apiKeyEnv} ('' for what it does not say or may not say). */
 export function projectConfig(start, env = process.env) {
   const { file, cfg } = findProjectConfigFile(start);
   const c = { ...cfg };
   guardRepoCredentialRouting(c, env);
-  return { file, graphId: c.graph_id ? String(c.graph_id) : '', baseUrl: c.base_url ? String(c.base_url).replace(/\/+$/, '') : '' };
+  return {
+    file,
+    graphId: c.graph_id ? String(c.graph_id) : '',
+    baseUrl: c.base_url ? String(c.base_url).replace(/\/+$/, '') : '',
+    apiKeyEnv: c.api_key_env ? String(c.api_key_env) : '',
+  };
 }

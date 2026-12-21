@@ -116,8 +116,10 @@ and, for each ready node, up to `--workers` at once:
   the hosted service (`src/where.mjs`; `enforcer where` prints the answer). With `--lite`, or a loopback server on the
   app's port and no `ENFORCER_API_KEY`, the key is the app's token file, read only once the app is verified (its
   `run.json` process alive, its port, its Health answer and, when it has one, its instance id; docs/CONFIG.md "A local
-  app and back"); it is handed on exactly as an exported `ENFORCER_API_KEY` is, and scrubbed from the logs. `--lite`
-  is taken by `dispatch`, `dispatch status`, `dispatch stop`, `dispatch list` and `dispatch preflight`. Its workers get that server's address and a credential that belongs to it: the agent key or
+  app and back"); it is handed on exactly as an exported `ENFORCER_API_KEY` is, and scrubbed from the logs. A project's
+  graph.json naming any other loopback server has it used as named, with the key its `api_key_env` names. `--lite`
+  is taken by every `dispatch` subcommand. The answer commands `status` prints for the app carry its key by path
+  (`ENFORCER_API_KEY="$(cat <token file>)"`), never by value. Its workers get that server's address and a credential that belongs to it: the agent key or
   minted credential, else the saved sign-in when it is for this server, else the key in the environment. On any server
   but the hosted one, and whenever the worker has a key, claude workers get their own MCP config (`--strict-mcp-config`)
   because the plugin's `.mcp.json` names the hosted address. Claude, Codex and Gemini workers export telemetry to the
@@ -217,10 +219,12 @@ is a row worked out from the steps' statuses; the text says so and `--json` mark
 nothing will retry is not something a person can answer here: `status` names it (`failed, not waiting on a retry`) and
 does not count it. A `release` step is dispatched work, not a gate: the server takes a decision for type `gate` only.
 
-`enforcer dispatch list` and the picker say a graph `needs you` from the same list: where nothing runs and nothing is
-ready (the only case in which "needs you" decides the row), the row's count is the length of `attentionItems` for that
-graph (its nodes, open review rows and frontier, read for the first 50 graphs), so the picker and `status` agree. A
-graph whose lists cannot be read keeps the count from its step statuses, or the hosted list's work counts.
+`enforcer dispatch list` and the picker say a graph `needs you` from the same list on a server whose graph list carries
+no work counts (Graph Watch Lite): where nothing runs and nothing is ready (the only case in which "needs you" decides
+the row), the row's count is the length of `attentionItems` for that graph (its nodes, open review rows and frontier,
+read for the first 50 graphs), so the picker and `status` agree. A graph whose lists cannot be read keeps the count from
+its step statuses. The hosted service's list already counts its gates, the steps that need a person and its held gates:
+`list` makes the one list request there, as it always did.
 
 The lines other tools may read keep their words: `needs you: N`, `nodes: ... N needs you`, `review items (N):`,
 `gates open (N):`, `gates held by a decision (N):`, `gates waiting on earlier nodes (N):` (the last waits on a node, and

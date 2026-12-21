@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { BASE_URL_VAR, DEFAULT_BASE_URL, resolveConfig, serverSlug } from '../config.mjs';
 import { boundCredentials, exporterServer, graphEnvKey, readCredentials } from '../credentials.mjs';
 import { isHosted, sameServer } from '../other-server.mjs';
+import { liteTokenFileFor } from '../lite-local.mjs';
 import { errorCode } from './api.mjs';
 
 /** The path every Enforcer telemetry export ends with (governance OTLP). */
@@ -77,10 +78,15 @@ export const onServer = (server, env = process.env) => (!server || sameServer(se
  * How to start a `graphwatch` command so that it reaches `base`. graphwatch takes its server from GRAPH_BASE_URL, then the
  * saved sign-in, then the hosted service, and never from the variable the plugin uses; without this a decision about a
  * local graph would be asked of the hosted service. The plugin's variable is set too, for the credential helper it may call.
+ * For the Graph Watch Lite app on this machine, whose key graphwatch does not look for, the key is given by the path of the
+ * app's token file, read by the person's own shell: the file's content is never printed.
  */
-export function graphwatch(base) {
+export function graphwatch(base, env = process.env) {
   const own = readCredentials()?.enforcer?.base_url || DEFAULT_BASE_URL;
-  return sameServer(base, own) ? 'graphwatch' : `${BASE_URL_VAR}=${base} GRAPH_BASE_URL=${base} graphwatch`;
+  if (sameServer(base, own)) return 'graphwatch';
+  const tokenFile = liteTokenFileFor(base, { env });
+  const key = tokenFile ? `ENFORCER_API_KEY="$(cat '${tokenFile.replace(/'/g, "'\\''")}')" ` : '';
+  return `${BASE_URL_VAR}=${base} GRAPH_BASE_URL=${base} ${key}graphwatch`;
 }
 
 /**
