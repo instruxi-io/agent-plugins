@@ -371,13 +371,24 @@ A tool's successful output is not shown. The files themselves are untouched, and
 
 **Redaction.** Every line goes through the redaction the files get when a worker exits (`redactText`, `src/dispatch/logs.mjs`:
 the literal keys this process knows, then the patterns of `src/graph/redact.mjs`) before it is printed. That matters because a
-live worker stream is redacted on disk only at its end: until then it holds whatever a tool echoed. The literal keys are the
-server's key (`ENFORCER_API_KEY`, `GRAPH_API_KEY`), the key a `--lite` or graph.json resolution read from the app's token file,
-the key workers run on, and `ENFORCER_AGENT_KEY`; a worker or agent token (`ag_...`, `env3_...`), a bearer token, an
-`X-API-Key` header, a `KEY=`, `TOKEN=` or `SECRET=` assignment and a private key are caught whatever the key is. A line is
-shown only once its newline is there, so a key that arrives in two reads is whole when it is redacted; a private key in plain
-text is hidden from its BEGIN line to its END line. Escape sequences and control characters are removed from every line, so a
-tool's output cannot move the cursor, set a title or write the clipboard of the terminal it is read in.
+live worker stream is redacted on disk only at its end: until then it holds whatever a tool echoed. `tail` is a process of its
+own, so the literal keys it knows are the ones it can read: the server's key (`ENFORCER_API_KEY`, `GRAPH_API_KEY`), the key a
+`--lite` or graph.json resolution read from the app's token file, `ENFORCER_AGENT_KEY`, the operator's saved sign-in, and the
+token of each running worker's route (`endpoint.token_env`) when the variable it names is set in `tail`'s own environment too
+(the dispatcher records the variable's name, never its value, in `pids.json`). Past those, a worker or agent token (`ag_...`,
+`env3_...`), a bearer token, an `X-API-Key` header, a `KEY=`, `TOKEN=` or `SECRET=` assignment and a private key are caught
+whatever the key is. What `tail` cannot know is a literal key that only the dispatcher holds: an `--agent` key the dispatcher
+read from the OS keychain (unless it is `ag_...`-shaped or exported here as `ENFORCER_AGENT_KEY`), and a route token whose variable is not
+set in the shell `tail` runs in. Such a key is hidden by the patterns only when it comes in one of their shapes (`Bearer ...`,
+`KEY=...`); a bare one is shown until the worker exits and the file is redacted. Start `tail` where the dispatcher's variables
+are set (the same shell, or `--lite` for the app's token) to have the same keys.
+
+A line is shown only once its newline is there, so a key that arrives in two reads is whole when it is redacted. A private key
+in plain text is hidden from its BEGIN line (which says `[redacted:pem]`) to its END line, while the lines in between look like
+a key's body (base64, or the `Proc-Type` and `DEK-Info` headers of an encrypted one, up to 500 of them): a BEGIN line that is
+only quoted (`grep -- '-----BEGIN ...'`, an error message) and has no END line does not hide what follows it, which is shown from
+the first line that is not a key's body. Escape sequences and control characters are removed from every line, so a tool's
+output cannot move the cursor, set a title or write the clipboard of the terminal it is read in.
 
 **Waiting, and what it says.** Notes about the tail itself go to stderr as `-- ...` lines, each said once, so stdout is only
 what the dispatcher and its workers wrote:

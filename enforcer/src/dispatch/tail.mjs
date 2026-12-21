@@ -43,29 +43,46 @@ export const plain = (s) => String(s).replace(ESCAPES, '').replace(CONTROLS, '')
 
 const PEM_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
+/** Whether a line can be inside a private key: base64, a header of an encrypted one (RFC 1421), or blank. */
+const isKeyBody = (text) => {
+  const t = text.trim();
+  return /^[A-Za-z0-9+/=]*$/.test(t) || /^(?:Proc-Type|DEK-Info): /.test(t);
+};
+/** The most lines hidden after a BEGIN line (a 16384-bit RSA key is about 200). */
+const MAX_KEY_LINES = 500;
 
 /**
- * Redacts one line at a time. The patterns see a line, and a private key in plain text spans many: from its BEGIN line to
- * its END line nothing is shown (the BEGIN line says `[redacted:pem]`).
+ * Redacts one line at a time. The patterns see a line, and a private key in plain text spans many: from its BEGIN line,
+ * nothing is shown (that line says `[redacted:pem]`) while the lines look like a key's body, up to its END line. A BEGIN line
+ * that is only quoted (a grep pattern, a message) has no body, no END line may ever come, and what follows it is not a key:
+ * the first line that is not a key's body ends the hiding and is shown, as is every line after MAX_KEY_LINES.
  */
 export class LineRedactor {
   constructor(extra = []) {
     this.extra = extra;
     this.inKey = false;
+    this.hidden = 0; // lines hidden since the BEGIN line
   }
 
   /** The line as it may be shown, or null when it is inside a private key block. */
   line(text) {
     if (this.inKey) {
       const end = PEM_END.exec(text);
-      if (!end) return null;
-      this.inKey = false;
-      text = text.slice(end.index + end[0].length);
-      if (!text.trim()) return null;
+      if (end) {
+        this.inKey = false;
+        text = text.slice(end.index + end[0].length);
+        if (!text.trim()) return null;
+      } else if (this.hidden < MAX_KEY_LINES && isKeyBody(text)) {
+        this.hidden++;
+        return null;
+      } else this.inKey = false; // not a key's body: the BEGIN line was only quoted
     }
     const [out] = redactText(text, this.extra);
     const begin = PEM_BEGIN.exec(text);
-    if (begin && !PEM_END.test(text.slice(begin.index))) this.inKey = true;
+    if (begin && !PEM_END.test(text.slice(begin.index))) {
+      this.inKey = true;
+      this.hidden = 0;
+    }
     return out;
   }
 }
@@ -410,6 +427,18 @@ export function liveDispatcher(state, isAlive = pidAlive) {
   }
 }
 
+/**
+ * The variables the running workers' routes read their endpoint's token from (`token_env` in pids.json meta: names, never
+ * values). The dispatcher redacts that token from a stream when its worker exits; tail is another process and knows it only
+ * through its own environment, so it needs the names.
+ */
+export function routeTokenVars(state) {
+  const meta = readJson(join(state, 'pids.json'))?.meta;
+  if (!isObj(meta)) return [];
+  const names = Object.values(meta).map((m) => (isObj(m) ? m.token_env : null));
+  return [...new Set(names.filter((n) => typeof n === 'string' && /^[A-Z_][A-Z0-9_]*$/.test(n)))];
+}
+
 /** The steps whose worker pids.json records and whose process is alive. */
 export function runningWorkers(state, isAlive = pidAlive) {
   const workers = readJson(join(state, 'pids.json'))?.workers;
@@ -470,7 +499,8 @@ const sleep = (ms, signal) =>
  * It runs until `signal` aborts; with `follow: false` it shows what is there and returns. Returns 0, or 1 when nothing it
  * was asked for exists (only with `follow: false`: following waits for it).
  * @param {{ state: string, graph?: string, node?: string|null, workers?: boolean, follow?: boolean, lines?: number, color?: boolean,
- *   pollMs?: number, secrets?: string[], out: (s: string) => void, err?: (s: string) => void, signal?: AbortSignal, isAlive?: (pid: any) => boolean }} o
+ *   pollMs?: number, secrets?: string[], env?: Record<string, string|undefined>, out: (s: string) => void, err?: (s: string) => void,
+ *   signal?: AbortSignal, isAlive?: (pid: any) => boolean }} o
  */
 export async function tail({
   state,
@@ -481,13 +511,16 @@ export async function tail({
   lines = DEFAULT_LINES,
   color = false,
   pollMs = POLL_MS,
-  secrets = [],
+  secrets: given = [],
+  env = process.env,
   out,
   err = () => {},
   signal,
   isAlive = pidAlive,
 }) {
   const logs = join(state, 'logs');
+  // the literal secrets this tail knows: the ones it was given, and the route tokens its environment holds (learned as workers start)
+  const secrets = [...given];
   const paint = (code, s) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
   const said = new Set();
   const note = (s) => err(`-- ${s}\n`);
@@ -542,6 +575,11 @@ export async function tail({
           note(`no dispatcher is running for ${graph}; ${follow ? 'showing what is logged, and following in case one starts' : 'showing what is logged'}`);
       } else later.push(pid === null ? 'dispatcher stopped' : `dispatcher started (pid ${pid})`);
       up = pid !== null;
+    }
+    // a running worker's route may read its endpoint's token from a variable the dispatcher was started with: the same one here
+    for (const name of routeTokenVars(state)) {
+      const v = env[name];
+      if (typeof v === 'string' && v.length >= 8 && !secrets.includes(v)) secrets.push(v);
     }
     // which sources, and the file each one reads now
     /** @type {{ id: string, label: string, path: string|null, key?: string }[]} */
@@ -721,6 +759,7 @@ export async function main(argv, env = process.env, { graph: resolved = null, st
       lines: o.lines,
       color: o.color,
       pollMs: o.pollMs,
+      env,
       out: write(stdout),
       err: write(stderr),
       signal: ac.signal,

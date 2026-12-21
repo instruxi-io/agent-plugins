@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DOT } from '../../hooks/claude/paths.mjs';
 import { redactFile } from '../../src/dispatch/logs.mjs';
+import { routeMeta } from '../../src/dispatch/run.mjs';
 import {
   Follower,
   LineRedactor,
@@ -22,6 +23,7 @@ import {
   main,
   parseTailArgs,
   plain,
+  routeTokenVars,
   runningWorkers,
   tail,
 } from '../../src/dispatch/tail.mjs';
@@ -134,6 +136,64 @@ test('the key is redacted in the dispatcher log and in a worker line that is not
   assert.equal(b.out, 'stderr: could not sign in with [redacted:secret]\n');
 });
 
+const ROUTE_TOKEN = 'rt-qqqq-0123456789abcdef'; // a route provider token, shaped like none of the patterns
+
+test('a route token the running worker reads from a variable tail also has is redacted, bare as the worker echoed it', async () => {
+  const state = stateDir();
+  pids(state, {
+    dispatcher: 7,
+    workers: { prep: 8 },
+    meta: { prep: { harness: 'claude', route: 'local', endpoint: 'http://gpu1:8000', token_env: 'GPU_TOKEN' } },
+  });
+  stream(
+    state,
+    'prep.1.jsonl',
+    said(`the provider key is ${ROUTE_TOKEN}`) + tool('t1', 'Bash', { command: `echo ${ROUTE_TOKEN}` }) + `stderr: bad token ${ROUTE_TOKEN}\n`,
+  );
+  const r = await once(state, { workers: true, isAlive: () => true, env: { GPU_TOKEN: ROUTE_TOKEN } });
+  assert.ok(!r.out.includes(ROUTE_TOKEN), r.out);
+  assert.equal(r.out, '[prep] the provider key is [redacted:secret]\n[prep] > Bash: echo [redacted:secret]\n[prep] stderr: bad token [redacted:secret]\n');
+  // the same state with the variable missing here: what tail cannot know, it cannot hide (the patterns are all that is left)
+  const none = await once(state, { workers: true, isAlive: () => true, env: {} });
+  assert.ok(none.out.includes(ROUTE_TOKEN));
+});
+
+test("a route token is learned when its worker starts, before that worker's first line is shown", async () => {
+  const state = stateDir();
+  const f = follow(state, { workers: true, isAlive: () => true, env: { GPU_TOKEN: ROUTE_TOKEN }, lines: 0 });
+  try {
+    pids(state, { dispatcher: 7 });
+    await until('a dispatcher is seen', () => f.err().includes('dispatcher started'));
+    stream(state, 'prep.1.jsonl', said(`token ${ROUTE_TOKEN} first`));
+    pids(state, { dispatcher: 7, workers: { prep: 8 }, meta: { prep: { harness: 'claude', token_env: 'GPU_TOKEN' } } });
+    await until('the worker line comes out', () => f.out().includes('first'));
+    assert.equal(f.out(), '[prep] token [redacted:secret] first\n');
+  } finally {
+    await f.stop();
+  }
+});
+
+test('routeTokenVars reads variable names from pids.json, and only well-formed ones', () => {
+  const state = stateDir();
+  assert.deepEqual(routeTokenVars(state), []);
+  pids(state, {
+    dispatcher: 1,
+    workers: { a: 2, b: 3, c: 4, d: 5 },
+    meta: { a: { token_env: 'GPU_TOKEN' }, b: { token_env: 'GPU_TOKEN' }, c: { token_env: 'not a name' }, d: { harness: 'claude' } },
+  });
+  assert.deepEqual(routeTokenVars(state), ['GPU_TOKEN']);
+  pids(state, { dispatcher: 1, meta: 'garbage' });
+  assert.deepEqual(routeTokenVars(state), []);
+});
+
+test('the dispatcher records the name of the variable a route token is read from in pids.json, never the token', () => {
+  const meta = routeMeta({ harness: 'claude', model: 'm', route: 'local', endpoint: { url: 'http://gpu1:8000', api: 'openai', token_env: 'GPU_TOKEN' } });
+  assert.equal(meta.token_env, 'GPU_TOKEN');
+  assert.ok(!JSON.stringify(meta).includes(ROUTE_TOKEN));
+  assert.ok(!('token_env' in routeMeta({ harness: 'claude', route: 'local', endpoint: { url: 'http://gpu1:8000', api: 'openai' } })));
+  assert.ok(!('token_env' in routeMeta({ harness: 'claude' })));
+});
+
 test('a key split across two chunks of a read is not shown, then shown redacted', async () => {
   const state = stateDir();
   const line = said(`token is ${KEY} ok`);
@@ -181,6 +241,56 @@ test('a private key in plain text is hidden from its BEGIN line to its END line'
     'after',
   ].map((l) => r.line(l));
   assert.deepEqual(shown, ['before', '[redacted:pem]', null, null, null, 'after']);
+});
+
+test('a BEGIN line that is only quoted, with no key and no END, does not hide what comes after it', () => {
+  const r = new LineRedactor();
+  const shown = [
+    "19:00:05 scan: grep -- '-----BEGIN OPENSSH PRIVATE KEY-----' found nothing",
+    '19:00:06 done step-one exit=0',
+    '[step-one] result: success, 2 turns',
+  ].map((l) => r.line(l));
+  assert.deepEqual(shown, ["19:00:05 scan: grep -- '[redacted:pem]", '19:00:06 done step-one exit=0', '[step-one] result: success, 2 turns']);
+});
+
+test('a private key with no END line is hidden while its lines are a key, and not past the first line that is not', () => {
+  const body = 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQyNTUx';
+  const r = new LineRedactor();
+  const shown = [
+    '-----BEGIN RSA PRIVATE KEY-----',
+    'Proc-Type: 4,ENCRYPTED',
+    'DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF',
+    '',
+    body,
+    `${body.slice(0, 40)}==`,
+    'the key was cut off here',
+    'and this is shown too',
+  ].map((l) => r.line(l));
+  assert.deepEqual(shown, ['[redacted:pem]', null, null, null, null, null, 'the key was cut off here', 'and this is shown too']);
+  // and a second key after it is hidden again
+  assert.equal(r.line('-----BEGIN PRIVATE KEY-----'), '[redacted:pem]');
+  assert.equal(r.line(body), null);
+  assert.equal(r.line('-----END PRIVATE KEY-----'), null);
+  assert.equal(r.line('after'), 'after');
+});
+
+test('what is hidden after a BEGIN line is bounded: a key is not as long as a file', () => {
+  const r = new LineRedactor();
+  assert.equal(r.line('-----BEGIN PRIVATE KEY-----'), '[redacted:pem]');
+  let hidden = 0;
+  for (let i = 0; i < 2000 && r.line('QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=') === null; i++) hidden++;
+  assert.ok(hidden >= 200 && hidden <= 600, `${hidden} lines hidden`);
+});
+
+test('a quoted BEGIN line in the dispatcher log does not silence the dispatcher after it', async () => {
+  const state = stateDir();
+  log(
+    state,
+    'dispatcher.log',
+    "19:00:05 scan: grep -- '-----BEGIN OPENSSH PRIVATE KEY-----' found nothing\n19:00:06 done step-one exit=0\n19:00:07 launch step-two\n",
+  );
+  const r = await once(state);
+  assert.equal(r.out, "19:00:05 scan: grep -- '[redacted:pem]\n19:00:06 done step-one exit=0\n19:00:07 launch step-two\n");
 });
 
 test('escape sequences and control characters in a line never reach the terminal', async () => {
@@ -749,10 +859,8 @@ test('liveDispatcher reads pids.json, then dispatcher.pid', () => {
   );
 });
 
-test('from a runtime copy it does not hand off to the installed plugin: it only reads files, and that copy may be older', async (t) => {
-  if (process.platform === 'win32') return t.skip('dispatch is not run on Windows');
-  const base = tmp();
-  // a runtime copy (plugin.json, no Claude Code manifest directory) and an installed plugin whose bin says it was called
+/** A runtime copy (plugin.json, no Claude Code manifest directory) and an installed plugin whose bin says it was called. */
+function runtimeCopy(base) {
   const copy = join(base, 'codex', '1.3.26');
   for (const d of ['bin', 'src', 'lib', 'hooks', 'plugin.json', 'package.json']) cpSync(join(ROOT, d), join(copy, d), { recursive: true });
   const cfg = join(base, 'claude');
@@ -762,15 +870,59 @@ test('from a runtime copy it does not hand off to the installed plugin: it only 
   writeFileSync(join(installed, 'plugin.json'), '{"name":"enforcer","version":"1.3.29"}');
   writeFileSync(join(installed, `${DOT}-plugin`, 'plugin.json'), '{"name":"enforcer","version":"1.3.29"}');
   writeFileSync(join(installed, 'bin', 'enforcer'), "process.stdout.write('the installed copy ran: ' + process.argv.slice(2).join(' '));\n");
-  const dir = join(base, 'cfg', 'dispatch', 'g1');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'dispatcher.log'), '12:00:01 hello\n');
-  const child = spawn(process.execPath, [join(copy, 'bin', 'enforcer'), 'dispatch', 'tail', 'g1', '--no-follow'], {
-    env: { PATH: process.env.PATH, HOME: base, ENFORCER_CONFIG_HOME: join(base, 'cfg'), CLAUDE_CONFIG_DIR: cfg },
-  });
+  return { copy, cfg };
+}
+async function outOf(args, env) {
+  const child = spawn(process.execPath, args, { env });
   let out = '';
   child.stdout.on('data', (d) => (out += d));
   const code = await new Promise((r) => child.on('close', r));
-  assert.equal(code, 0);
-  assert.equal(out, '12:00:01 hello\n');
+  return { code, out };
+}
+
+test('from a runtime copy it does not hand off to the installed plugin: it only reads files, and that copy may be older', async (t) => {
+  if (process.platform === 'win32') return t.skip('dispatch is not run on Windows');
+  const base = tmp();
+  const { copy, cfg } = runtimeCopy(base);
+  const dir = join(base, 'cfg', 'dispatch', 'g1');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'dispatcher.log'), '12:00:01 hello\n');
+  const r = await outOf([join(copy, 'bin', 'enforcer'), 'dispatch', 'tail', 'g1', '--no-follow'], {
+    PATH: process.env.PATH,
+    HOME: base,
+    ENFORCER_CONFIG_HOME: join(base, 'cfg'),
+    CLAUDE_CONFIG_DIR: cfg,
+  });
+  assert.equal(r.code, 0);
+  assert.equal(r.out, '12:00:01 hello\n');
+});
+
+test('from a runtime copy `dispatch --lite tail` is not handed off either: tail is the first word once --lite is out', async (t) => {
+  if (process.platform === 'win32') return t.skip('dispatch is not run on Windows');
+  const INSTANCE = 'inst-0456';
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ status: 'ok', instance: INSTANCE }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', () => r(undefined)));
+  t.after(() => srv.close());
+  const port = /** @type {any} */ (srv.address()).port;
+  const base = tmp();
+  const { copy, cfg } = runtimeCopy(base);
+  const lite = join(base, 'lite');
+  mkdirSync(lite);
+  writeFileSync(join(lite, 'run.json'), JSON.stringify({ pid: process.pid, port, started_at: '2026-12-21T00:00:00Z', version: 'v0.1.18', instance: INSTANCE }));
+  writeFileSync(join(lite, 'token'), 'lite-token-0123456789abcdef');
+  const dir = join(base, 'cfg', 'dispatch', `g1@127.0.0.1-${port}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'dispatcher.log'), '12:00:01 hello\n');
+  const env = { PATH: process.env.PATH, HOME: base, ENFORCER_CONFIG_HOME: join(base, 'cfg'), CLAUDE_CONFIG_DIR: cfg, GWLITE_HOME: lite };
+  for (const argv of [
+    ['--lite', 'tail', 'g1', '--no-follow'],
+    ['tail', 'g1', '--lite', '--no-follow'],
+  ]) {
+    const r = await outOf([join(copy, 'bin', 'enforcer'), 'dispatch', ...argv], env);
+    assert.deepEqual([r.code, r.out], [0, '12:00:01 hello\n'], argv.join(' '));
+  }
 });
