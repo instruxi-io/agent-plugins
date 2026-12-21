@@ -4,7 +4,7 @@
 // made-up key that must never appear in anything printed or recorded. Linux and macOS only, as the plugin is.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -689,7 +689,7 @@ test('doctor --json has one shape: ok, plugin, version, inside_herdr, workspace,
   assert.equal(d.plugin, PLUGIN_ID);
   assert.equal(d.version, PKG_VERSION);
   assert.equal(d.inside_herdr, false);
-  assert.equal(d.workspace, WS);
+  assert.equal(realpathSync(d.workspace), realpathSync(WS), 'the directory the command ran in (macOS names a temporary directory by its real path)');
   assert.deepEqual(
     d.checks.map((c) => c.id),
     ['herdr', 'plugin', 'graphwatch', 'server', 'credential', 'lite', 'plan', 'pane-command'],
