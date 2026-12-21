@@ -19,7 +19,7 @@ import { runEvidence } from '../../evidence-run.mjs';
 import { isCheckRow, rowLabel } from '../../repo-checks.mjs';
 // Which lines run is decided by the one shared allow list (src/acceptance-allowlist.mjs), through runEvidence.
 export { ACCEPTANCE_SHAPES } from '../../acceptance-allowlist.mjs';
-import { findConfig, isGraphTool, isObj, actorTranscript, transcriptUsage, typedUsage } from './common.mjs';
+import { findConfigLite, isGraphTool, isObj, actorTranscript, transcriptUsage, typedUsage } from './common.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const pluginVersion = () => {
@@ -362,7 +362,7 @@ export async function decide(inp, deps = {}) {
   }
   let cfg = null;
   try {
-    cfg = findConfig(inp.cwd);
+    cfg = await findConfigLite(inp.cwd);
   } catch {}
   try {
     evidence = await attachFiles(evidence, cfg, deps.upload);

@@ -11,7 +11,19 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { APIError } from '../../src/dispatch/api.mjs';
-import { NODE_READ_CAP, formatRows, graphRow, listGraphs, nodeCounts, pick, pickerKey, pickerLines, rowStatus, sortRows } from '../../src/dispatch/pick.mjs';
+import {
+  NODE_READ_CAP,
+  formatRows,
+  graphRow,
+  listGraphs,
+  needsYouCount,
+  nodeCounts,
+  pick,
+  pickerKey,
+  pickerLines,
+  rowStatus,
+  sortRows,
+} from '../../src/dispatch/pick.mjs';
 import { HELP, pickAndStart } from '../../src/dispatch-command.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -118,6 +130,30 @@ test('listGraphs (hosted): one list read with progress and work counts, no node 
   );
 });
 
+test('listGraphs (hosted): a graph waiting on a person is counted from the work counts it came with, with no further reads', async () => {
+  const api = stubApi({
+    list: [
+      {
+        id: 'W',
+        name: 'Waiting',
+        lifecycle: 'terminal',
+        progress: { done: 1, live: 4 },
+        work_counts: { ready: 0, running: 0, gates: 1, needs_me: 0, held: 1 },
+      },
+      { id: 'Z', name: 'Stuck', lifecycle: 'terminal', progress: { done: 1, live: 4 }, work_counts: { ready: 0, running: 0, gates: 0, needs_me: 0 } },
+    ],
+  });
+  const rows = await listGraphs(api);
+  assert.deepEqual(api.calls, ['graphs:true'], 'one list request, however many graphs wait');
+  assert.deepEqual(
+    rows.map((r) => [r.id, r.state]),
+    [
+      ['W', 'needs you'],
+      ['Z', 'waiting'],
+    ],
+  );
+});
+
 test("listGraphs (Graph Watch Lite): a 400 on the includes reads the plain list, then each graph's nodes", async () => {
   const api = stubApi({
     lite: true,
@@ -145,6 +181,45 @@ test('listGraphs: node reads stop at the cap, and other errors are not swallowed
   assert.equal(api.calls.filter((c) => c.startsWith('nodes:')).length, NODE_READ_CAP);
   const down = { graphs: async () => Promise.reject(new APIError(401, 'no')), nodes: async () => [] };
   await assert.rejects(listGraphs(down), /HTTP 401/);
+});
+
+test('listGraphs: "needs you" is the one list status counts (a gate the frontier holds counts; a failed step nothing answers does not)', async () => {
+  const byId = {
+    // a gate held by its decision: pending, so the step statuses alone said nothing needs a person
+    H: [
+      { id: 'h1', key: 'hold', type: 'gate', status: 'pending' },
+      { id: 'h2', key: 'after', type: 'task', status: 'pending' },
+    ],
+    // a failed step with no review row and no held entry: status names it but does not count it
+    F: [{ id: 'f1', key: 'flaky', type: 'task', status: 'failed' }],
+  };
+  const frontiers = { H: Object.assign([], { held: [{ node_id: 'h1', key: 'hold', why: 'gate_held' }] }), F: Object.assign([], { held: [] }) };
+  const api = {
+    ...stubApi({
+      lite: true,
+      list: [
+        { id: 'H', name: 'held', lifecycle: 'terminal' },
+        { id: 'F', name: 'failed', lifecycle: 'terminal' },
+      ],
+      byId,
+    }),
+    reviewOpen: async () => [],
+    frontier: async (g) => frontiers[g],
+    runs: async () => [],
+  };
+  assert.equal(nodeCounts(byId.H).needsYou, 0);
+  assert.equal(nodeCounts(byId.F).needsYou, 1);
+  const rows = await listGraphs(api);
+  assert.deepEqual(
+    rows.map((r) => [r.id, r.state]),
+    [
+      ['H', 'needs you'],
+      ['F', 'waiting'],
+    ],
+  );
+  assert.equal(await needsYouCount(api, 'H'), 1);
+  // a server whose lists cannot be read keeps the count the row had
+  assert.equal(await needsYouCount({ nodes: async () => Promise.reject(new Error('down')) }, 'H'), null);
 });
 
 test('pickerKey: up/down wrap, k/j, home/end, Enter picks, q/Esc/Ctrl-C cancel, empty list cancels on Enter', () => {

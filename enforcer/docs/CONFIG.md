@@ -1,14 +1,17 @@
 # Configuration
 
-One resolver, `src/config.mjs`, decides which server every component talks to. The graph hooks and the dispatcher read it through the same resolver. `login`, `doctor`, the hooks, `dispatch` and `plan check` agree.
+One resolver, `src/config.mjs`, decides which server every component talks to. The graph hooks and the dispatcher read it through the same resolver. `login`, `doctor`, the hooks, `dispatch` and `plan check` agree. The dispatcher's front door, the graph hooks and `enforcer where` add the project's `.enforcer/graph.json` and the Graph Watch Lite app on this machine on top of it (`src/where.mjs`, below).
 
 ## Base URL precedence
 
-1. an explicit flag (`--base-url`, accepted by `login`)
+1. an explicit flag (`--base-url`, accepted by `login`; `--lite` on `dispatch`, `dispatch status`, `dispatch stop`, `dispatch preflight` and `where`: the Graph Watch Lite app on this machine)
 2. `ENFORCER_BASE_URL`
-3. `base_url` saved in `~/.enforcer/credentials.json` by the last sign-in
-4. `centralUrl` in the governor's `config.json`, when it names a server other than production
-5. `https://api.instruxi.dev`
+3. `base_url` in the project's `.enforcer/graph.json` (the dispatcher's front door and `enforcer where`, through `src/where.mjs`; the graph hooks have always read it)
+4. `base_url` saved in `~/.enforcer/credentials.json` by the last sign-in
+5. `centralUrl` in the governor's `config.json`, when it names a server other than production
+6. `https://api.instruxi.dev`
+
+`enforcer where [<graph>] [--lite] [--json]` prints the answer: the graph, the server and where it came from, where the credential is found (a label such as `ENFORCER_API_KEY`, `Lite token file` or `saved sign-in`, never the value), the dispatcher's state directory and whether the Lite app is running.
 
 ## One server per process, and each credential only to its own server
 
@@ -23,6 +26,19 @@ Everything a process does goes to the one server above: graph, MCP, files, gover
 
 ### A local app and back
 
+With the Graph Watch Lite app running, nothing needs exporting:
+
+```sh
+enforcer dispatch <graph> --lite        # the app's port from its run.json, its key from its token file
+enforcer dispatch status <graph> --lite
+```
+
+The app's data directory is `GWLITE_HOME`, else the user config directory plus `graphwatch-lite` (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on macOS, `%AppData%` on Windows), as the app itself decides it. The same key is used, with no flag, when the server resolved is the loopback address on the app's port and `ENFORCER_API_KEY` is not set: a project whose `.enforcer/graph.json` says `"base_url": "http://127.0.0.1:7717"` works with nothing exported, for the dispatcher and the graph hooks alike.
+
+The token file is read only when the port is the one `run.json` names, the process `run.json` names is alive, and the server on that port answers the app's open Health call as Graph Watch Lite. When `run.json` carries an `instance` id, the Health answer must carry the same one. An app older than that id (the releases up to v0.1.18; the id is in the app's source from graphwatch-lite #176 and ships with its next release) has none to compare, so the process `run.json` names must also hold the listening socket on that port, which is checked on Linux (from `/proc`); on macOS and Windows such an app is accepted on the live process, the port and the Lite answer alone. `enforcer where` says `instance not verified (older Lite)` for it. This fallback is there for the apps already out and goes once an app without the id is no longer supported. Anything else on the port is refused and is never sent the token. The key then reaches the dispatcher's workers as an exported `ENFORCER_API_KEY` would, and is scrubbed from its logs.
+
+Exported variables still work, and the pair wins when both are set:
+
 ```sh
 export ENFORCER_BASE_URL=http://127.0.0.1:7717
 export ENFORCER_API_KEY="$(cat ~/.config/graphwatch-lite/token)"   # the app's token
@@ -31,11 +47,13 @@ enforcer dispatch <graph>
 unset ENFORCER_BASE_URL ENFORCER_API_KEY                            # the saved sign-in's server again
 ```
 
+A key exported without `ENFORCER_BASE_URL` belongs to the saved sign-in's server: a project's `graph.json` naming another server does not get it. A `graph.json` naming a loopback server that is not the app's (a dev server on its own port) is used as named, with the key its `api_key_env` names (an `ENFORCER_` or `GRAPH_` variable, other than `ENFORCER_API_KEY` and `GRAPH_API_KEY`, which belong to the usual server). It is refused only when `run.json` says that very port is the app's and the app does not pass the check above.
+
 From one base the resolver derives: MCP `<base>/mcp`, graph `<base>/api/v1/graph` (or `GRAPH_BASE_URL`), files `<base>/api/v1/files`, governance `<base>/api/v1/governance`. The state dir is `ENFORCER_STATE_DIR`, else `CLAUDE_PLUGIN_DATA`, else `<config home>/sessions/<harness>`.
 
 Every variable below is checked. A malformed value is a named error (`GRAPH_HOOK_TIMEOUT: must be a number ...`), shown by `enforcer doctor`, never a silent fallback.
 
-## Environment variables (22)
+## Environment variables (23)
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -61,6 +79,7 @@ Every variable below is checked. A malformed value is a named error (`GRAPH_HOOK
 | `GRAPH_INVITE_URL_BASE` | unset | Base URL for invite links. |
 | `GRAPH_JEV_PRICE_PER_MTOK_USD` | unset | Price per million tokens used to cost judge calls (number >= 0). |
 | `GOVERNOR_HOME` | `~/.enforcer-governor` | Legacy governor credential directory, still read. |
+| `GWLITE_HOME` | `<user config dir>/graphwatch-lite` | Graph Watch Lite's data directory (its `run.json` and `token`), as the app reads it; for `--lite` and a loopback server. |
 | `CLAUDE_PLUGIN_DATA` | set by Claude Code | Plugin data directory, used as the state dir. |
 
 Set by the harness, not configuration: `CLAUDE_PLUGIN_ROOT`, `CLAUDE_CONFIG_DIR`, `CLAUDE_ENV_FILE`.

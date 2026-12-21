@@ -11,7 +11,7 @@ import { redact } from '../redact.mjs';
 import { contextPackText } from '../context-pack.mjs';
 import { boundCredentials, baseUrl as serverUrl, signInProblem, isFederated } from '../../credentials.mjs';
 import { configDir } from '../../../hooks/claude/paths.mjs';
-import { findConfig, markAttested, isObj } from './common.mjs';
+import { findConfigLite, markAttested, isObj } from './common.mjs';
 import { pluginVersion } from './attach.mjs';
 import { report, workspaceLine, load } from './version-check.mjs';
 
@@ -63,7 +63,7 @@ export function unseen(items) {
 }
 
 export async function statusLines(inp, post = http) {
-  const cfg = findConfig(inp.cwd || process.env.CLAUDE_PROJECT_DIR);
+  const cfg = await findConfigLite(inp.cwd || process.env.CLAUDE_PROJECT_DIR);
   if (!cfg) return [];
   const g = cfg.graph_id;
   // api-used: reads data,data.key,data.status
@@ -115,7 +115,7 @@ export async function sessionStart(inp, opts = {}) {
     } catch {}
     const lines = await statusLines(inp, opts.post);
     try {
-      const cfg = findConfig(inp.cwd || process.env.CLAUDE_PROJECT_DIR);
+      const cfg = await findConfigLite(inp.cwd || process.env.CLAUDE_PROJECT_DIR);
       const env = opts.env || process.env;
       const pack =
         cfg || env.GRAPH_ID
@@ -199,7 +199,7 @@ export async function rememberOnCompact(inp, post = postWithStatus) {
     const sid = inp.session_id;
     const run = loadRun(actorKey(inp));
     if (!run) return null;
-    const cfg = findConfig(inp.cwd || process.env.CLAUDE_PROJECT_DIR);
+    const cfg = await findConfigLite(inp.cwd || process.env.CLAUDE_PROJECT_DIR);
     if (!cfg) return null;
     const text = lastAssistantText(inp.transcript_path || '') || 'context was compacted while this run was open; no assistant summary was available';
     const body = redact(`Progress at compaction (${inp.trigger || 'auto'}), run ${run.run_id} in session ${sid}:\n${text}`)[0];

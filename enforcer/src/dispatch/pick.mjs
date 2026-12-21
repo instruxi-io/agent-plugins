@@ -4,6 +4,7 @@
 // that refuses those includes, such as Graph Watch Lite (the plain list, then each graph's nodes).
 import { emitKeypressEvents } from 'node:readline';
 import { APIError } from './api.mjs';
+import { attentionItems, reviewRowsFromNodes } from './attention.mjs';
 
 /** How many graphs are read node by node when the list carries no counts. */
 export const NODE_READ_CAP = 50;
@@ -113,16 +114,47 @@ export async function listGraphs(api) {
   const rows = [];
   for (const [i, g] of graphs.entries()) {
     let counts = counted ? rowCounts(g) : null;
+    let nodes = null;
     if (!counts && i < NODE_READ_CAP) {
       try {
-        counts = nodeCounts(await api.nodes(g.id));
+        nodes = await api.nodes(g.id);
+        counts = nodeCounts(nodes);
       } catch {
         counts = null;
       }
     }
+    // counts read from the nodes (a server without work counts) say "needs you" from the one list status counts, where it
+    // decides the row's state (nothing running or ready, steps left). A server's own work counts already include the
+    // gates, the review rows and the held entries: no further reads for those rows.
+    if (nodes && counts && !counts.running && !counts.ready && counts.left !== 0 && !counts.complete) {
+      const n = await needsYouCount(api, g.id, nodes);
+      if (n !== null) counts = { ...counts, needsYou: n };
+    }
     rows.push(graphRow(g, counts));
   }
   return sortRows(rows);
+}
+
+/**
+ * How many things on graph `g` need a person: the length of the one list `enforcer dispatch status` counts
+ * (attention.mjs attentionItems: open review rows, gates on the frontier, held entries). Null when it cannot be read, and
+ * the row keeps the count it had.
+ */
+export async function needsYouCount(api, g, nodes = null) {
+  try {
+    const all = nodes ?? (await api.nodes(g));
+    const open = all.filter((n) => !['done', 'cancelled'].includes(n?.status));
+    const review = await api.reviewOpen(g).catch(() => null);
+    const frontier = await api.frontier(g).catch(() => null);
+    const { items } = await attentionItems(all, {
+      review: review ?? reviewRowsFromNodes(open),
+      frontier: Array.isArray(frontier) ? frontier : null,
+      runsOf: (n) => api.runs(g, n.id ?? n.key),
+    });
+    return items.length;
+  } catch {
+    return null;
+  }
 }
 
 /** The picker's reaction to one key: {index, done?, cancelled?}. `key` is a readline keypress key. */
