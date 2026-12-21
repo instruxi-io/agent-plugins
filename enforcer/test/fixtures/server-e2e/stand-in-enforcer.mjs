@@ -1,9 +1,12 @@
 // A stand-in Enforcer server for the dispatcher's end-to-end test: the graph REST routes and the MCP tools a plan needs,
 // and 200 for everything else a hosted service has (settings, attributions, telemetry). It answers any credential and
 // records every request with the credential it came with, so a test can say what reached it.
+// A run can be asked to stop (POST .../runs/{r}/cancel-request), and a `cancelled` report with the error `stopped`, or
+// on a run asked to stop, gives its node back as ready (enforcer-dag rule 3); `stopRoute: false` is a server without
+// that route (404 route_not_supported), where every cancelled report cancels the node.
 import http from 'node:http';
 
-export async function startStandIn({ key = null } = {}) {
+export async function startStandIn({ key = null, stopRoute = true } = {}) {
   const requests = [];
   const graphs = new Map();
   const leaseUntil = () => new Date(Date.now() + 300_000).toISOString();
@@ -11,18 +14,20 @@ export async function startStandIn({ key = null } = {}) {
   const ok = (data, code = 200) => ({ code, body: { success: true, data } });
   const nodeOf = (g, id) => g?.nodes.find((n) => n.id === id || n.key === id);
   const prerequisites = (g, n) => g.edges.filter((e) => e.from === n.key).map((e) => nodeOf(g, e.to));
-  const runnable = (g) => g.nodes.filter((n) => ['active', 'failed'].includes(n.status) && prerequisites(g, n).every((p) => p.status === 'done'));
+  const runnable = (g) => g.nodes.filter((n) => ['active', 'ready', 'failed'].includes(n.status) && prerequisites(g, n).every((p) => p.status === 'done'));
   const claim = (g, n) => {
     const run = { id: `${n.key}-run-${n.runs.length + 1}`, attempt: n.runs.length + 1, status: 'running', node_id: n.id };
     n.runs.push(run);
     Object.assign(n, { status: 'running', lease_expires_at: leaseUntil() });
-    return { state: 'claimed', graph_id: g.id, node: view(n), run_id: run.id, run: { run_id: run.id, ...run, lease_expires_at: n.lease_expires_at }, acceptance: [] };
+    return { state: 'claimed', graph_id: g.id, node: { node_id: n.id, ...view(n) }, run_id: run.id, run: { run_id: run.id, ...run, lease_expires_at: n.lease_expires_at }, acceptance: [] };
   };
-  const complete = (n, runId, outcome) => {
+  const complete = (n, runId, outcome, error = '') => {
     const run = n.runs.find((r) => r.id === runId);
     if (!run) return null;
-    run.status = outcome;
-    Object.assign(n, { status: outcome === 'succeeded' ? 'done' : 'failed', lease_expires_at: null });
+    Object.assign(run, { status: outcome, error });
+    const givesBack = outcome === 'cancelled' && (run.cancel_requested || String(error).split(':')[0].trim() === 'stopped');
+    const status = outcome === 'succeeded' ? 'done' : outcome === 'cancelled' ? (givesBack ? 'ready' : 'cancelled') : 'failed';
+    Object.assign(n, { status, lease_expires_at: null });
     return { run, node_status: n.status };
   };
   const view = ({ runs: _runs, ...n }) => n;
@@ -57,8 +62,18 @@ export async function startStandIn({ key = null } = {}) {
     if (p[4] === 'status') return ok(view(Object.assign(n, { status: body.status })));
     if (p[4] === 'claim') return runnable(g).includes(n) ? ok(claim(g, n)) : status(409, 'not_runnable');
     if (p[4] === 'runs' && p.length === 5) return ok(n.runs);
-    if (p[6] === 'complete') return ok(complete(n, p[5], body.status));
-    if (p[6] === 'heartbeat') return ok({ state: 'ok', run_id: p[5], run_status: 'running', lease_expires_at: leaseUntil() });
+    if (p[6] === 'complete') return ok(complete(n, p[5], body.status, body.error));
+    if (p[6] === 'cancel-request' && method === 'POST') {
+      if (!stopRoute) return status(404, 'route_not_supported');
+      const run = n.runs.find((r) => r.id === p[5]);
+      if (!run) return status(404, 'run_not_found');
+      if (run.status === 'running') run.cancel_requested = true;
+      return ok({ run_id: run.id, cancel_requested: true, delivered: run.status === 'running' });
+    }
+    if (p[6] === 'heartbeat') {
+      const run = n.runs.find((r) => r.id === p[5]);
+      return ok({ state: run?.cancel_requested ? 'cancel_requested' : 'ok', run_id: p[5], run_status: 'running', lease_expires_at: leaseUntil() });
+    }
     return ok([]);
   };
 
@@ -66,7 +81,7 @@ export async function startStandIn({ key = null } = {}) {
     const g = graphs.get(a.graph) || [...graphs.values()].find((x) => x.slug === a.graph);
     const n = nodeOf(g, a.node || a.node_id);
     if (name === 'graph_next_work') return n ? claim(g, n) : { state: 'idle' };
-    if (name === 'graph_report') return complete(n, a.run_id, a.status);
+    if (name === 'graph_report') return complete(n, a.run_id, a.status, a.error);
     return {};
   };
 

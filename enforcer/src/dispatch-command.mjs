@@ -16,6 +16,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // no model: without --model each node runs on its tier's model (TIER_MODEL) or its route's, never a forced sonnet
 export const DEFAULTS = { workers: 3, warm: 'off', handoff: 'on' };
 export const HELP = `usage: enforcer dispatch <graph> [--lite] [--workers N] [--model M] [--repo-root dir] [--worker-rules on|off] [--context on|off] [--allow-lint-warnings]   preflight, then start the dispatcher in the background
+       enforcer dispatch <graph> --foreground [flags]                                  the same, run in this terminal: Ctrl-C once finishes running workers and exits; twice, SIGTERM or a hang-up stops them now and gives their steps back
        enforcer dispatch list [--json] [--lite]                                        the graphs on this server: name, id, lifecycle/state, steps left (running and ready first)
        enforcer dispatch                                                               on a terminal: pick a graph from that list (up/down, Enter; q or Esc cancels), then start it
        enforcer dispatch status [<graph>] [--json] [--lite]                            what it is doing and what it needs from you (--json: the same, for a program to read)
@@ -172,9 +173,23 @@ export async function start(argv, env = process.env) {
     /* best effort */
   }
   const old = readJson(join(dir, 'pids.json'));
+  const foreground = argv.includes('--foreground');
   if (old?.dispatcher && alive(old.dispatcher)) {
+    if (foreground) {
+      const { heldMessage } = await import('./dispatch/foreground.mjs');
+      process.stderr.write(heldMessage(graph, { host: old.host || 'this host', pid: old.dispatcher, until: 'it exits', stale: false }));
+      return 2;
+    }
     process.stderr.write(`enforcer dispatch: already running for ${graph} (pid ${old.dispatcher}); see: enforcer dispatch status ${graph}\n`);
     return 3;
+  }
+  if (foreground && !argv.includes('--takeover')) {
+    const held = await foregroundHolder(graph, env);
+    if (held) {
+      const { heldMessage } = await import('./dispatch/foreground.mjs');
+      process.stderr.write(heldMessage(graph, held));
+      return 2;
+    }
   }
   // Preflight-only flags never reach `dispatch run`, whose parser refuses what it does not know:
   // on 2026-10-27 `--allow-lint-warnings` passed preflight and then killed the dispatcher at birth.
@@ -203,12 +218,35 @@ export async function start(argv, env = process.env) {
     ...(repoRoot ? ['--repo-root', repoRoot] : []),
     ...extra,
   ];
+  if (foreground) {
+    // this process is the dispatcher: no detached child; the same runner, flags and state dir (src/dispatch/run.mjs)
+    writeFileSync(join(dir, 'dispatcher.pid'), String(process.pid));
+    process.stdout.write(`dispatching ${graph} in the foreground: pid ${process.pid}. Ctrl-C finishes running workers and exits; twice stops them now\n`);
+    const { main: runtime } = await import('./dispatch/run.mjs');
+    return runtime(args.slice(3), env);
+  }
   const out = openSync(join(dir, 'dispatcher.out'), 'a');
   const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', out, out], env });
   child.unref();
   writeFileSync(join(dir, 'dispatcher.pid'), String(child.pid));
   process.stdout.write(`dispatching ${graph}: pid ${child.pid}. See what it is doing: enforcer dispatch status ${graph}\n`);
   return 0;
+}
+
+/**
+ * The dispatcher that holds `graph` on the server, from its lease, when it is not this process; null when none does or
+ * the lease cannot be read (the runner's own lease check then decides).
+ */
+async function foregroundHolder(graph, env) {
+  const { leaseHolder } = await import('./dispatch/foreground.mjs');
+  const { API } = await import('./dispatch/api.mjs');
+  const { hostname } = await import('node:os');
+  try {
+    const api = new API(resolveConfig({ env }).graphUrl, { headers: () => headers(env), retries: 1 });
+    return leaseHolder(await api.nodes(graph), { host: hostname(), alive });
+  } catch {
+    return null;
+  }
 }
 
 /** The route table the runner will use, printed after preflight: a table that cannot be used stops here (exit 5). */
