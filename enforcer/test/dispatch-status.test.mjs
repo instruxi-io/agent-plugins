@@ -114,6 +114,11 @@ async function serve(m) {
       res.end(JSON.stringify(b));
     };
     if (req.headers['x-api-key'] !== 'good') return send(401, {});
+    // the graph list: a server without work counts (Graph Watch Lite) refuses the includes, and is read plainly
+    if (req.url.startsWith('/graphs?')) {
+      if (req.url.includes('include=')) return send(400, { error: 'bad_query' });
+      return send(200, { data: [{ id: GRAPH, name: 'Client fixture', slug: 'client-fixture', lifecycle: 'terminal' }] });
+    }
     const rm = /^\/graphs\/g1\/nodes\/([^/?]+)\/runs/.exec(req.url);
     if (rm) return m.runs?.[rm[1]] ? send(200, { data: m.runs[rm[1]] }) : send(404, {});
     if (req.url.startsWith('/graphs/g1/nodes')) return send(200, { data: m.nodes, meta: { total: m.nodes.length } });
@@ -192,6 +197,22 @@ for (const [label, shape] of [
     }
   });
 }
+
+test('dispatch list --json says needs_you: 4 for the fixture while steps run, the same number status prints', async () => {
+  const s = await serve(liteShaped());
+  try {
+    const listed = await run(s.url, ['list', '--json']);
+    assert.equal(listed.code, 0, listed.out);
+    const rows = JSON.parse(listed.out);
+    assert.equal(rows.length, 1, listed.out);
+    // two steps are running, so the row's state is running; the count is still the one list's, not the step statuses' (2)
+    assert.equal(rows[0].state, 'running');
+    assert.equal(rows[0].needs_you, 4);
+    assert.equal(rows[0].needs_you, (await statusJson(s.url)).nodes.needs_you, 'the list and the status count the same list');
+  } finally {
+    s.close();
+  }
+});
 
 test('the hosted shape names the held gate by its decision, from the run', async () => {
   const s = await serve(hostedShaped());

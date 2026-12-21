@@ -8,7 +8,7 @@
 //   - nothing Herdr-specific unless HERDR_ENV=1;
 //   - SIGHUP (closing the pane, or stopping Herdr: twice, tens of milliseconds apart) means stop now; SIGINT is passed on.
 //
-//   plan       graphwatch --graph <id> --base <server> --stay --layout auto --status-file <state dir>/<graph>.json
+//   plan       graphwatch --graph <id> --base <server> --stay --layout auto --status-file <state dir>/<graph>.<pane>.json
 //              [--api-key-file <Lite token file>], as a child that owns the terminal. While it runs, and no dispatcher pane
 //              reports for the same graph, this pane reports the plan to the sidebar from the status file
 //              (pane report-agent with its own HERDR_PANE_ID), and releases the report when it exits.
@@ -354,7 +354,7 @@ export async function planPane(
   if (statusFile) {
     try {
       mkdirSync(/** @type {string} */ (ctx.stateDir), { recursive: true });
-      rmSync(statusFile, { force: true }); // a file left by an earlier viewer says nothing about this one
+      rmSync(statusFile, { force: true }); // a file left by an earlier viewer in this pane says nothing about this one
     } catch {}
   }
   let reporter = null;
@@ -375,6 +375,9 @@ export async function planPane(
   } finally {
     hangupGuard.n--;
   }
+  try {
+    if (statusFile) rmSync(statusFile, { force: true }); // this viewer's file only: other plan panes keep theirs
+  } catch {}
   if (r.hungUp) return r.code ?? 0;
   if (r.error) return problem(io, [`Could not start graphwatch: ${r.error}`]);
   if (r.code !== 0) return problem(io, [`graphwatch exited with ${exitCode(r)}. What it printed is above.`]);

@@ -24,10 +24,14 @@ export function serverLabel(server, lite) {
   }
 }
 
+/** What the picker says about the hosted service when there is no sign-in, instead of asking it. */
+export const NOT_SIGNED_IN = 'not signed in (run `enforcer login`), so it was not asked';
+
 /**
- * The servers to list, without secrets: [{server, lite, res}], each once. The resolver's answer for the workspace (an
- * exported address, its graph.json, the saved sign-in, else hosted); the server of the saved sign-in (else hosted) when
- * the workspace names another; and the Lite app when it runs.
+ * The servers to list, without secrets: [{server, lite, res, signedOut}], each once. The resolver's answer for the workspace
+ * (an exported address, its graph.json, the saved sign-in, else hosted); the server of the saved sign-in (else hosted) when
+ * the workspace names another; and the Lite app when it runs. `signedOut` marks the hosted service when no credential is
+ * found for it: listing it would only send a request that is refused (401) to the hosted service, so it is not asked.
  */
 export async function pickSources(ctx, { env = process.env, fetchImpl = globalThis.fetch } = {}) {
   const e = { ...env };
@@ -35,7 +39,8 @@ export async function pickSources(ctx, { env = process.env, fetchImpl = globalTh
   const cwd = ctx.workspaceCwd || process.cwd();
   const out = [];
   const add = (res, lite) => {
-    if (!res.error && res.server && !out.some((s) => sameServer(s.server, res.server))) out.push({ server: res.server, lite, res });
+    if (!res.error && res.server && !out.some((s) => sameServer(s.server, res.server)))
+      out.push({ server: res.server, lite, res, signedOut: isHosted(res.server) && !lite && res.credential?.source === 'none' });
   };
   const res = await resolveServer({ env: e, cwd, fetchImpl });
   add(res, !!res.liteToken);
@@ -86,6 +91,10 @@ export async function listPlans(sources, { env = process.env, fetchImpl = global
   const rows = [];
   const errors = [];
   for (const s of sources) {
+    if (s.signedOut) {
+      errors.push({ label: `${serverLabel(s.server, s.lite)} (${s.server})`, error: NOT_SIGNED_IN });
+      continue;
+    }
     try {
       rows.push(...(await Promise.race([listImpl(s, { env, fetchImpl }), timeout(timeoutMs, s.server)])));
     } catch (err) {

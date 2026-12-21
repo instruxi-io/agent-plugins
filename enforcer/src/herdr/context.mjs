@@ -77,8 +77,14 @@ export function herdrContext(env = process.env) {
   };
 }
 
-/** The status file graphwatch writes for `graph` in the plugin's state directory, or null outside Herdr. */
+/**
+ * The status file graphwatch writes for `graph` from the plan pane `ctx` is in, in the plugin's state directory, or null
+ * outside Herdr. One file per viewer: two plan panes on one graph (open-plan twice, or pick and then open-plan) must not
+ * share one, or the first to close would write `stopped` into the file the other still reports from, and the second's
+ * start would delete the file the first is writing. A pane with no pane id of its own is named by its process.
+ */
 export function statusFilePath(ctx, graph) {
   if (!ctx.stateDir) return null;
-  return join(ctx.stateDir, `${String(graph).replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+  const safe = (x) => String(x).replace(/[^A-Za-z0-9._-]/g, '_');
+  return join(ctx.stateDir, `${safe(graph)}.${safe(ctx.paneId || `pid${process.pid}`)}.json`);
 }

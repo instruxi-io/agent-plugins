@@ -124,10 +124,12 @@ export async function listGraphs(api) {
         counts = null;
       }
     }
-    // counts read from the nodes (a server without work counts) say "needs you" from the one list status counts, where it
-    // decides the row's state (nothing running or ready, steps left). A server's own work counts already include the
-    // gates, the review rows and the held entries: no further reads for those rows.
-    if (nodes && counts && !counts.running && !counts.ready && counts.left !== 0 && !counts.complete) {
+    // counts read from the nodes (a server without work counts) say "needs you" from the step statuses, which miss the
+    // gates the frontier holds and count what nothing answers. The number a row shows is the length of the one list
+    // `dispatch status` counts (plan 5.2), so it is read from that list for every row with steps left, whatever is
+    // running (it moves the row's state only when nothing runs or is ready). A server's own work counts already include
+    // the gates, the review rows and the held entries: no further reads for those rows.
+    if (nodes && counts && counts.left !== 0 && !counts.complete) {
       const n = await needsYouCount(api, g.id, nodes);
       if (n !== null) counts = { ...counts, needsYou: n };
     }

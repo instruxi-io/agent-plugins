@@ -6,16 +6,10 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { herdrContext } from '../../src/herdr/context.mjs';
-import { paneOpenArgs, releaseArgs, reportArgs } from '../../src/herdr/herdr.mjs';
-import { actionMain, statusAction, statusBody } from '../../src/herdr/actions.mjs';
-import { attendArgs, checkGraphwatch, logPane, needsYouPane, pickPane, planArgs, reportFor, startReporter, waitForKey } from '../../src/herdr/panes.mjs';
-import { chooseRow, pickLines, pickPlan, pickSources } from '../../src/herdr/pick.mjs';
-import { chooseGraph, openedValues, readPick, resolveTarget, savePick } from '../../src/herdr/resolve.mjs';
 
 const SKIP = process.platform === 'win32' ? 'the Herdr plugin runs on Linux and macOS only' : false;
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -25,6 +19,40 @@ const TOKEN = 'tok-NEVER-SHOWN-5f1c9e7a2b';
 const INSTANCE = 'inst-herdr-test';
 
 const D = mkdtempSync(join(tmpdir(), 'herdr-glue-'));
+// Nothing of the machine's own may reach these tests: not its saved sign-in (read from HOME and ENFORCER_HOME), not an
+// exported server or key. They are set before the glue is loaded, as the sign-in's legacy file is found at load.
+for (const k of [
+  'ENFORCER_BASE_URL',
+  'ENFORCER_API_KEY',
+  'ENFORCER_KEY',
+  'GRAPH_API_KEY',
+  'GRAPH_BASE_URL',
+  'GRAPH_AUTH_HELPER',
+  'GRAPH_ID',
+  'ENFORCER_STATE_DIR',
+  'ENFORCER_HERDR_GRAPH',
+  'ENFORCER_HERDR_BASE',
+  'ENFORCER_HERDR_LITE',
+])
+  delete process.env[k];
+const HOME = join(D, 'home');
+mkdirSync(HOME, { recursive: true });
+Object.assign(process.env, {
+  HOME,
+  USERPROFILE: HOME,
+  XDG_CONFIG_HOME: join(HOME, '.config'),
+  ENFORCER_HOME: join(HOME, '.enforcer'),
+  ENFORCER_CONFIG_HOME: join(HOME, '.config', 'enforcer'),
+  GOVERNOR_HOME: join(HOME, '.governor'),
+});
+const { herdrContext, statusFilePath } = await import('../../src/herdr/context.mjs');
+const { paneOpenArgs, releaseArgs, reportArgs } = await import('../../src/herdr/herdr.mjs');
+const { actionMain, statusAction, statusBody } = await import('../../src/herdr/actions.mjs');
+const { attendArgs, checkGraphwatch, logPane, needsYouPane, pickPane, planArgs, reportFor, startReporter, waitForKey } = await import(
+  '../../src/herdr/panes.mjs'
+);
+const { NOT_SIGNED_IN, chooseRow, listPlans, pickLines, pickPlan, pickSources } = await import('../../src/herdr/pick.mjs');
+const { chooseGraph, openedValues, readPick, resolveTarget, savePick } = await import('../../src/herdr/resolve.mjs');
 const BIN = join(D, 'bin');
 const LITE = join(D, 'lite-home');
 const STATE = join(D, 'plugin-state');
@@ -414,7 +442,7 @@ test('plan pane: graphwatch owns the terminal with the token FILE, the sidebar s
     '--layout',
     'auto',
     '--status-file',
-    join(STATE, 'g-1.json'),
+    join(STATE, 'g-1.w1_p3.json'),
     '--api-key-file',
     join(LITE, 'token'),
   ]);
@@ -445,12 +473,62 @@ test('plan pane: graphwatch owns the terminal with the token FILE, the sidebar s
   );
   const last = lines(env.FAKE_HERDR_LOG).at(-1);
   assert.deepEqual(last.argv.slice(0, 7), ['pane', 'release-agent', 'w1:p3', '--source', 'instruxi.graphwatch', '--agent', 'graphwatch']);
+  assert.ok(!existsSync(join(STATE, 'g-1.w1_p3.json')), 'the pane takes its status file away when it ends');
   // nothing recorded holds the key: not graphwatch's arguments or environment, not herdr's
   for (const l of [...lines(env.FAKE_GW_LOG), ...lines(env.FAKE_HERDR_LOG)]) {
     assert.ok(!JSON.stringify(l).includes(TOKEN));
     for (const [k, v] of Object.entries(l.env || {})) assert.ok(!String(v).includes(TOKEN), `the key is in ${k}`);
   }
   assertNoSecret();
+});
+
+test('the status file is one per plan pane: named by graph and pane, safe in a file name, none outside Herdr', { skip: SKIP }, () => {
+  const ctx = (o) => ({ stateDir: STATE, paneId: 'w1:p3', ...o });
+  assert.equal(statusFilePath(ctx({}), 'g-1'), join(STATE, 'g-1.w1_p3.json'));
+  assert.notEqual(statusFilePath(ctx({}), 'g-1'), statusFilePath(ctx({ paneId: 'w1:p5' }), 'g-1'));
+  assert.notEqual(statusFilePath(ctx({}), 'g-1'), statusFilePath(ctx({}), 'g-2'));
+  assert.equal(dirname(statusFilePath(ctx({ paneId: '../x/y' }), '../g')), STATE, 'nothing escapes the state directory');
+  // a pane with no pane id of its own is told apart by its process
+  assert.equal(statusFilePath(ctx({ paneId: null }), 'g-1'), join(STATE, `g-1.pid${process.pid}.json`));
+  assert.equal(statusFilePath(ctx({ stateDir: null }), 'g-1'), null);
+});
+
+test('two plan panes on one graph: closing one leaves the other its status file and its sidebar row', { skip: SKIP }, async () => {
+  const a = herdrEnv({ HERDR_PANE_ID: 'w1:p3' }, 'two-a');
+  const b = herdrEnv({ HERDR_PANE_ID: 'w1:p5' }, 'two-b');
+  const fa = statusFilePath(herdrContext(a), 'g-1');
+  const fb = statusFilePath(herdrContext(b), 'g-1');
+  assert.notEqual(fa, fb);
+  const pa = run(['pane', 'plan'], a);
+  const pb = run(['pane', 'plan'], b);
+  const reported = (env) => until(() => lines(env.FAKE_HERDR_LOG).find((l) => l.argv[1] === 'report-agent'));
+  const startedA = await until(() => lines(a.FAKE_GW_LOG).find((l) => l.argv));
+  const startedB = await until(() => lines(b.FAKE_GW_LOG).find((l) => l.argv));
+  assert.ok(startedA && startedB, `${pa.out()} ${pb.out()}`);
+  assert.equal(startedA.argv[startedA.argv.indexOf('--status-file') + 1], fa);
+  assert.equal(startedB.argv[startedB.argv.indexOf('--status-file') + 1], fb);
+  assert.equal((await reported(a))?.argv[2], 'w1:p3', pa.out());
+  assert.equal((await reported(b))?.argv[2], 'w1:p5', pb.out());
+  // the first pane closes: its viewer writes `stopped` into its own file, and Herdr sends SIGHUP twice
+  pa.child.kill('SIGHUP');
+  await sleep(40);
+  pa.child.kill('SIGHUP');
+  assert.equal((await pa.exited).code, 0, pa.out());
+  assert.equal(lines(a.FAKE_HERDR_LOG).at(-1).argv[1], 'release-agent');
+  assert.ok(!existsSync(fa), 'the closed pane took its own file away');
+  assert.ok(existsSync(fb), 'the other pane still has its file');
+  assert.notEqual(JSON.parse(readFileSync(fb, 'utf8')).state, 'stopped');
+  // the other pane reads its file every second: a few ticks later it has not let go of its row
+  await sleep(2500);
+  assert.ok(
+    !lines(b.FAKE_HERDR_LOG).some((l) => l.argv[1] === 'release-agent'),
+    'the pane still open kept the sidebar row (the one that closed wrote its own file)',
+  );
+  assert.equal(pb.child.exitCode, null);
+  pb.child.kill('SIGHUP');
+  assert.equal((await pb.exited).code, 0, pb.out());
+  assert.equal(lines(b.FAKE_HERDR_LOG).at(-1).argv[1], 'release-agent');
+  assert.ok(!existsSync(fb));
 });
 
 test('plan pane: SIGINT is passed to graphwatch, and the pane ends with it', { skip: SKIP }, async () => {
@@ -648,6 +726,20 @@ test('picker sources: the workspace server, the signed-in (here hosted) server a
       ['https://api.instruxi.dev', false],
     ],
   );
+  // there is no sign-in here (HOME and the exported variables are this test's own): the hosted service is not asked
+  assert.deepEqual(
+    src.map((s) => s.signedOut),
+    [false, true],
+  );
+  // with a credential for it, it is
+  const signed = await pickSources(ctx, { env: { ...env, ENFORCER_API_KEY: 'made-up-key-not-sent-anywhere' } });
+  assert.deepEqual(
+    signed.map((s) => [s.lite, s.signedOut]),
+    [
+      [true, false],
+      [false, false],
+    ],
+  );
   // a workspace naming nothing: hosted, then the Lite app
   const bare = { ...ctx, workspaceCwd: mkdtempSync(join(D, 'bare-')) };
   assert.deepEqual(
@@ -658,6 +750,40 @@ test('picker sources: the workspace server, the signed-in (here hosted) server a
     ],
   );
   assert.ok(!JSON.stringify(src.map((s) => ({ ...s, res: { ...s.res, lite: null } }))).includes(TOKEN));
+});
+
+test('picker with no sign-in: the hosted service is not asked, and the picker says why beside the Lite plans', { skip: SKIP }, async () => {
+  const sources = [
+    { server: 'https://api.instruxi.dev', lite: false, res: {}, signedOut: true },
+    { server: 'http://127.0.0.1:7717', lite: true, res: {}, signedOut: false },
+  ];
+  const asked = [];
+  const listImpl = async (s) => {
+    asked.push(s.server);
+    return [ROWS[1]];
+  };
+  const { rows, errors } = await listPlans(sources, { listImpl, fetchImpl: async () => assert.fail('no request goes out for a server with no sign-in') });
+  assert.deepEqual(asked, ['http://127.0.0.1:7717']);
+  assert.deepEqual(
+    rows.map((r) => r.id),
+    ['g-b'],
+  );
+  assert.deepEqual(errors, [{ label: 'hosted (https://api.instruxi.dev)', error: NOT_SIGNED_IN }]);
+  assert.match(
+    pickLines(rows, 0, { errors, width: 200 }).at(-1),
+    /could not list hosted \(https:\/\/api\.instruxi\.dev\): not signed in \(run `enforcer login`\)/,
+  );
+  // only the hosted service and no sign-in: nothing to choose, and the person is told
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  let shown = '';
+  stdout.on('data', (d) => (shown += d));
+  const p = pickPlan({}, { io: { stdin, stdout, signals: new PassThrough() }, sourcesImpl: async () => [sources[0]], listImpl });
+  await until(() => shown.includes('Press any key'));
+  assert.match(shown, /Could not list hosted .*not signed in/);
+  assert.equal(asked.length, 1, 'still not asked');
+  stdin.write('x');
+  assert.deepEqual(await p, { code: 1 });
 });
 
 test('pick pane: the choice is remembered for the workspace and opens the plan pane as a tab with the graph and server', { skip: SKIP }, async () => {
