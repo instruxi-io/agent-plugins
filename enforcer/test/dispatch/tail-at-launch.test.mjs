@@ -11,6 +11,8 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DOT } from '../../hooks/claude/paths.mjs';
+import { APIError } from '../../src/dispatch/api.mjs';
+import { defaultArgs, Dispatcher } from '../../src/dispatch/run.mjs';
 import { tail } from '../../src/dispatch/tail.mjs';
 import { startStandIn } from '../fixtures/server-e2e/stand-in-enforcer.mjs';
 
@@ -216,6 +218,33 @@ test('workers launched in one pass are all listed, each with the pid its launch 
   assert.deepEqual(Object.keys(launched).sort(), ['step-one', 'step-three', 'step-two'], d.why());
   await until(`pids.json lists all three\n${d.why()}`, () => sameWorkers(d.pids()?.workers, launched), 10_000);
   for (const key of Object.keys(launched)) assert.equal(typeof d.pids().meta[key].nonce, 'string', `${key} has its nonce`);
+});
+
+test('reap takes the workers it has reaped off pids.json also when the pass fails after the first of them', async () => {
+  // no server and no process: the dispatcher's own list, and a reap that ends in an API error after it dropped one worker
+  const state = mkdtempSync(join(tmpdir(), 'enf-tal-'));
+  const args = defaultArgs({ graph: 'g', stateDir: state, stopFile: join(state, 'STOP'), repoRoot: join(state, 'none') });
+  const d = new Dispatcher({}, args, () => {});
+  const ended = (key, pid) => ({
+    kind: 'merge',
+    key,
+    node: { id: `id-${key}`, key, type: 'merge' },
+    logPath: join(state, `${key}.log`),
+    proc: { pid, exited: 0, returncode: 0, start: null, nonce: null }, // not alive
+    lastHb: 0,
+  });
+  d.workers.set('first', ended('first', 4101));
+  d.workers.set('second', ended('second', 4102));
+  d.finishMerge = async (w) => {
+    if (w.key === 'second') throw new APIError(500, 'the server is down'); // the second is reached after the first was dropped
+  };
+  d.writePids();
+  const listed = () => JSON.parse(readFileSync(join(state, 'pids.json'), 'utf8')).workers;
+  assert.deepEqual(listed(), { first: 4101, second: 4102 });
+  await assert.rejects(d.reap(), (e) => e instanceof APIError);
+  assert.deepEqual([...d.workers.keys()], ['second'], 'the first is reaped, the second is kept for the next pass');
+  // what `dispatch tail` reads, before the next pass an interval away: the reaped worker is not on it
+  assert.deepEqual(listed(), { second: 4102 });
 });
 
 const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
