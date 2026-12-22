@@ -1,5 +1,5 @@
-// `enforcer dispatch <graph> --foreground`: the dispatcher in this process (plan WP2.1, decision 9: inside Herdr the
-// dispatcher runs in a pane). Everything else is the background dispatcher's (run.mjs); this file holds only what differs:
+// `enforcer dispatch <graph> --foreground`: the dispatcher in this process (plan WP2.1, decision 9: in a terminal or a pane the
+// dispatcher runs where the person sees it). Everything else is the background dispatcher's (run.mjs); this file holds only what differs:
 // the readable log goes to the terminal as well as to the files, the terminal may vanish under it (a closed pane), the
 // signals mean what a person at a terminal means by them, and a second dispatcher for the same graph is refused up front.
 import { appendFileSync, chmodSync } from 'node:fs';

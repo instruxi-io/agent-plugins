@@ -1,0 +1,1 @@
+The terminal Herdr integration is removed: the `enforcer herdr` commands, the Herdr plugin manifest, its panes and docs/herdr.md; `dispatch tail`, `--foreground` and `dispatch stop --now` stay, and the 1.16.x releases keep the integration.

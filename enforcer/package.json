@@ -14,7 +14,6 @@
     "agents",
     "commands",
     "harness",
-    "herdr-plugin.toml",
     "plugin.json",
     "openclaw.plugin.json",
     ".claude-plugin",
@@ -23,7 +22,6 @@
     "mcp.json",
     ".mcp.json",
     "docs/graph",
-    "docs/herdr.md",
     "README.md",
     "LICENSE",
     "!**/test/**",
@@ -44,8 +42,7 @@
     "lint": "node scripts/biome.mjs lint",
     "format:check": "node scripts/biome.mjs format",
     "format": "node scripts/biome.mjs format --write",
-    "prepublishOnly": "npm test",
-    "gen:herdr": "node src/herdr/manifest.mjs"
+    "prepublishOnly": "npm test"
   },
   "engines": {
     "node": ">=22"

@@ -160,7 +160,7 @@ test('SIGHUP twice (a closed pane): the step is back in ready with no failure co
   t.after(() => d.p.kill('SIGKILL'));
   await d.claimed('step-one');
   d.p.kill('SIGHUP');
-  await sleep(40); // what Herdr sends when a pane closes: SIGHUP twice, a few tens of milliseconds apart
+  await sleep(40); // what a closing terminal pane can send: SIGHUP twice, a few tens of milliseconds apart
   d.p.kill('SIGHUP');
   const ex = await d.exit;
   assert.deepEqual(ex, { code: 129, signal: null }, `exits 129 on its own, not killed by the second SIGHUP\n${d.out()}\n${d.log()}`);
