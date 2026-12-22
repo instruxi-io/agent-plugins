@@ -9,7 +9,8 @@
 //     are popups, the log a split;
 //   - min_herdr_version is required and enforced at link time; 0.9.5 is what the spike ran (lower is untested);
 //   - linux and macos only: the viewer's live view needs stty.
-// One action per pane (keys bind to actions, not to panes), plus `status`, `stop` and `stop-now`.
+// One action per pane but the workers' (keys bind to actions, not to panes), plus `open-layout` (all of the plan, dispatcher and log panes in
+// one tab: src/herdr/layout.mjs), `status`, `stop` and `stop-now`.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,8 +25,9 @@ export const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 
 const cli = (...words) => ['node', 'bin/enforcer', 'herdr', ...words];
 
 /**
- * The panes: id, title, placement, and for a popup its size. `action` is the id of the action that opens it.
- * @type {{id: string, title: string, placement: 'tab'|'popup'|'split'|'zoomed'|'overlay', width?: string, height?: string, action: string, actionTitle: string}[]}
+ * The panes: id, title, placement, and for a popup its size. `action` is the id of the action that opens it (none for a pane
+ * only `open-layout` opens).
+ * @type {{id: string, title: string, placement: 'tab'|'popup'|'split'|'zoomed'|'overlay', width?: string, height?: string, action?: string, actionTitle?: string}[]}
  */
 export const PANES = [
   { id: 'plan', title: 'Plan', placement: 'tab', action: 'open-plan', actionTitle: 'Graph Watch: open the plan' },
@@ -42,21 +44,30 @@ export const PANES = [
   { id: 'pick', title: 'Pick a plan', placement: 'popup', width: '80%', height: '70%', action: 'pick', actionTitle: 'Graph Watch: pick a plan' },
   // the dispatcher runs in this pane, in the foreground (plan decision 9); a split of the pane the action ran from
   { id: 'dispatch', title: 'Dispatcher', placement: 'split', action: 'dispatch', actionTitle: 'Graph Watch: run the dispatcher here' },
+  // the workers' lines without the dispatcher's own, for beside the dispatcher pane: opened by `open-layout` (layout.mjs), which
+  // is its action, and not by a key of its own. Its own title, as the log's would say "Dispatcher and workers" over lines of the workers
+  { id: 'workers', title: 'Workers', placement: 'split' },
 ];
 
 /**
- * The actions: one per pane, plus `status` (one notification with the plan's counts), and `stop` and `stop-now` for the
- * plan's dispatcher on this machine (drain, as `enforcer dispatch stop`; or stop now and give the steps back).
+ * The actions: one per pane, `open-layout` (a tab with the plan on the left, the dispatcher top right and the worker log
+ * bottom right), `status` (one notification with the plan's counts), and `stop` and `stop-now` for the plan's dispatcher on
+ * this machine (drain, as `enforcer dispatch stop`; or stop now and give the steps back).
  */
 export const ACTIONS = [
-  ...PANES.map((p) => ({ id: p.action, title: p.actionTitle, command: cli('action', p.action) })),
+  ...PANES.filter((p) => p.action).map((p) => ({
+    id: /** @type {string} */ (p.action),
+    title: /** @type {string} */ (p.actionTitle),
+    command: cli('action', /** @type {string} */ (p.action)),
+  })),
+  { id: 'open-layout', title: 'Graph Watch: open the plan, dispatcher and log together', command: cli('action', 'open-layout') },
   { id: 'status', title: 'Graph Watch: status of the plan', command: cli('action', 'status') },
   { id: 'stop', title: 'Graph Watch: stop the dispatcher (running workers finish)', command: cli('action', 'stop') },
   { id: 'stop-now', title: 'Graph Watch: stop the dispatcher now (steps given back)', command: cli('action', 'stop-now') },
 ];
 
 /** The pane whose action this is, or null. */
-export const paneForAction = (action) => PANES.find((p) => p.action === action) || null;
+export const paneForAction = (action) => PANES.find((p) => p.action && p.action === action) || null;
 /** A pane by id, or null. */
 export const paneById = (id) => PANES.find((p) => p.id === id) || null;
 

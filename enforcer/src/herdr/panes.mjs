@@ -22,7 +22,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASE_URL_VAR } from '../config.mjs';
 import { pidAlive } from '../lite-local.mjs';
-import { DISPATCHER_PANE_FILE, OPEN_BASE_VAR, OPEN_GRAPH_VAR, OPEN_LITE_VAR, statusFilePath } from './context.mjs';
+import { DISPATCHER_PANE_FILE, OPEN_BASE_VAR, OPEN_CWD_VAR, OPEN_GRAPH_VAR, OPEN_LITE_VAR, OPEN_THEN_VAR, openEnv, statusFilePath } from './context.mjs';
 import { fireHerdr, herdr, openPane, releaseArgs, reportArgs, sequence, tokenArgs } from './herdr.mjs';
 import { PACKAGE_ROOT } from './manifest.mjs';
 import { chooseGraph, resolveTarget, savePick } from './resolve.mjs';
@@ -158,16 +158,27 @@ export function planArgs(target, statusFile) {
 /** The needs-you pane's graphwatch arguments: flags first, the graph last. */
 export const attendArgs = (target) => ['attend', '--base', target.server, ...(target.tokenFile ? ['--api-key-file', target.tokenFile] : []), target.graph];
 
-/** The log pane's command: this package's own CLI, so the tail is the same version as the glue. */
-export const tailArgs = (target) => [join(PACKAGE_ROOT, 'bin', 'enforcer'), 'dispatch', 'tail', target.graph, '--workers'];
+/**
+ * The log pane's command: this package's own CLI, so the tail is the same version as the glue. `workersOnly` leaves out the
+ * dispatcher's own lines, for a log beside the pane that prints them (the layout, layout.mjs).
+ */
+export const tailArgs = (target, { workersOnly = false } = {}) => [
+  join(PACKAGE_ROOT, 'bin', 'enforcer'),
+  'dispatch',
+  'tail',
+  target.graph,
+  workersOnly ? '--workers-only' : '--workers',
+];
 
 /**
- * The environment a pane's child gets: Herdr's, with GRAPH_ID taken out and, for the log pane, the server's address
- * (an address, never a key). Nothing secret is added.
+ * The environment a pane's child gets: Herdr's, with GRAPH_ID taken out, the values the pane was opened with (which plan,
+ * which server, the workspace's directory: the pane has read them, and they say nothing about the viewer or the tail it starts)
+ * taken out too and, for the log pane, the server's address (an address, never a key). Nothing secret is added.
  */
 export function childEnv(env, { server = null } = {}) {
   const e = { ...env };
   delete e.GRAPH_ID;
+  for (const v of [OPEN_GRAPH_VAR, OPEN_BASE_VAR, OPEN_LITE_VAR, OPEN_CWD_VAR, OPEN_THEN_VAR]) delete e[v];
   if (server) e[BASE_URL_VAR] = server;
   return e;
 }
@@ -489,11 +500,17 @@ export async function needsYouPane(
   return 0;
 }
 
-/** `enforcer herdr pane log`: enforcer dispatch tail <graph> --workers. */
-export async function logPane(ctx, { argv = [], env = process.env, io = process, fetchImpl = globalThis.fetch, spawnImpl = spawn, pickImpl = null } = {}) {
+/**
+ * `enforcer herdr pane log`: enforcer dispatch tail <graph> --workers. `enforcer herdr pane workers` (the layout's) is the same
+ * with --workers-only.
+ */
+export async function logPane(
+  ctx,
+  { argv = [], env = process.env, io = process, fetchImpl = globalThis.fetch, spawnImpl = spawn, pickImpl = null, workersOnly = false } = {},
+) {
   const t = await targetFor(ctx, { argv, env, io, fetchImpl, pickImpl });
   if ('code' in t) return t.code;
-  const r = await runChild(process.execPath, tailArgs(t), {
+  const r = await runChild(process.execPath, tailArgs(t, { workersOnly }), {
     env: childEnv(env, { server: t.server }),
     cwd: ctx.workspaceCwd || undefined,
     signals: io.signals || process,
@@ -507,7 +524,8 @@ export async function logPane(ctx, { argv = [], env = process.env, io = process,
 
 /**
  * `enforcer herdr pane pick`: choose a plan, remember it for the workspace, and open the plan pane for it. When Herdr
- * does not open the plan pane, the plan is shown here instead.
+ * does not open the plan pane, the plan is shown here instead. Opened by the layout action (ENFORCER_HERDR_THEN=layout) it
+ * opens the whole layout for the plan instead (layout.mjs), and says why when it cannot.
  */
 export async function pickPane(
   ctx,
@@ -517,7 +535,13 @@ export async function pickPane(
   const picked = await (pickImpl || pickPlan)(ctx, { env, io, fetchImpl });
   if (picked.code !== undefined) return picked.code;
   savePick(ctx, { graph: picked.graph, base: picked.lite ? null : picked.server, lite: picked.lite });
-  const values = { [OPEN_GRAPH_VAR]: picked.graph, ...(picked.lite ? { [OPEN_LITE_VAR]: '1' } : { [OPEN_BASE_VAR]: picked.server }) };
+  const values = openEnv(picked);
+  if (ctx.inHerdr && env[OPEN_THEN_VAR] === 'layout') {
+    const { openLayout, layoutLines } = await import('./layout.mjs');
+    const r = await openLayout(ctx, picked, { call });
+    if (r.ok) return 0;
+    return problem(io, layoutLines(picked.graph, r));
+  }
   if (ctx.inHerdr) {
     const r = await openPane(ctx, 'plan', { env: values }, { call });
     if (r.ok) return 0;
@@ -530,4 +554,11 @@ export async function pickPane(
 /** `enforcer herdr pane dispatch`: the dispatcher in this pane (dispatch-pane.mjs, loaded when it is opened). */
 const dispatchPaneCommand = async (ctx, opts) => (await import('./dispatch-pane.mjs')).dispatchPane(ctx, opts);
 
-export const PANE_COMMANDS = { plan: planPane, 'needs-you': needsYouPane, log: logPane, pick: pickPane, dispatch: dispatchPaneCommand };
+export const PANE_COMMANDS = {
+  plan: planPane,
+  'needs-you': needsYouPane,
+  log: logPane,
+  workers: (ctx, opts) => logPane(ctx, { ...opts, workersOnly: true }),
+  pick: pickPane,
+  dispatch: dispatchPaneCommand,
+};
