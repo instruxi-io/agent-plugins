@@ -441,12 +441,17 @@ export function routeTokenVars(state) {
   return [...new Set(names.filter((n) => typeof n === 'string' && /^[A-Z_][A-Z0-9_]*$/.test(n)))];
 }
 
-/** The steps whose worker pids.json records and whose process is alive. */
+/**
+ * The steps pids.json lists as workers: those whose process is alive, and every one it lists while the dispatcher that wrote it
+ * is alive. A worker that has just ended stays on that dispatcher's list until the dispatcher reaps it, and what it wrote is
+ * still wanted (a short worker is gone before tail looks). A list left by a dispatcher that is gone proves only its live pids.
+ */
 export function runningWorkers(state, isAlive = pidAlive) {
-  const workers = readJson(join(state, 'pids.json'))?.workers;
-  if (!isObj(workers)) return [];
-  return Object.entries(workers)
-    .filter(([key, pid]) => safeIdent(key) && isAlive(Number(pid)))
+  const rec = readJson(join(state, 'pids.json'));
+  if (!isObj(rec?.workers)) return [];
+  const own = Number.isInteger(rec.dispatcher) && isAlive(rec.dispatcher);
+  return Object.entries(rec.workers)
+    .filter(([key, pid]) => safeIdent(key) && (own || isAlive(Number(pid))))
     .map(([key]) => key)
     .sort();
 }
