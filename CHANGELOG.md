@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.17.0
+
+- The terminal Herdr integration is removed: the `enforcer herdr` commands, the Herdr plugin manifest, its panes and docs/herdr.md; `dispatch tail`, `--foreground` and `dispatch stop --now` stay, and the 1.16.x releases keep the integration.
+
 ## 1.16.1
 
 - `enforcer dispatch tail --workers` (and the Herdr Workers pane) now shows a worker from the moment it is launched: the dispatcher lists a worker in `pids.json` right after launching it and drops it as soon as it is reaped, not one pass (default 30 s) later, so a short worker is no longer missed, and `tail` still shows the lines of a worker that ended before it looked while the dispatcher lists it.
