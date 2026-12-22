@@ -885,6 +885,8 @@ export class Dispatcher {
     };
     this.workers.set(n.key, w);
     this.peak = Math.max(this.peak, this.workers.size);
+    // listed now, not at the next pass an interval away: `dispatch tail` finds a running worker only here
+    this.writePids();
     const acNote = a.autocompact && (a.autocompact !== 'auto' || !this.acSaid) ? ` autocompact=${a.autocompact}` : '';
     this.acSaid = true;
     this.say(
@@ -944,6 +946,7 @@ export class Dispatcher {
       lastHb: now(),
     });
     this.peak = Math.max(this.peak, this.workers.size);
+    this.writePids();
     this.say(`land ${n.key} pid=${proc.pid} run=${card.run_id}: ${cmd.join(' ')} log=${logPath}`);
   }
 
@@ -1615,6 +1618,16 @@ export class Dispatcher {
   }
 
   async reap() {
+    const before = this.workers.size;
+    try {
+      await this.reapEnded();
+    } finally {
+      // a worker that ended is off the list now, also when the pass fails after it (an API error) and the next is an interval away
+      if (this.workers.size !== before) this.writePids();
+    }
+  }
+
+  async reapEnded() {
     for (const [key, w] of [...this.workers]) {
       if (w.kind === 'merge') {
         if (alive(w.proc) && now() - w.lastHb > this.args.heartbeat) await this.heartbeatWorker(w);

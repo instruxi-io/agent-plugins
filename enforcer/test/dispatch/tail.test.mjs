@@ -573,6 +573,82 @@ test('--workers follows every running worker with its step in front, and the dis
   );
 });
 
+test('a worker that has already written lines when tail first sees it is shown from them, then followed', async () => {
+  const state = stateDir();
+  const alive = new Set([4242, 5151]);
+  const isAlive = (p) => alive.has(p);
+  pids(state, { dispatcher: 4242, workers: {} });
+  // tail starts first and no worker is running; one starts, writes ten lines before the next look, and is listed
+  const f = follow(state, { workers: true, workersOnly: true, isAlive });
+  try {
+    await sleep(60); // it has looked at least once, and found no worker
+    for (let i = 1; i <= 10; i++) stream(state, 'prep.1.jsonl', said(`line ${i}`));
+    pids(state, { dispatcher: 4242, workers: { prep: 5151 } });
+    await until('all ten', () => f.out().includes('[prep] line 10\n'));
+    for (let i = 1; i <= 10; i++)
+      assert.ok(f.out().includes(`[prep] line ${i}\n`), `line ${i} is shown, not only what is written after the step was found\n${f.out()}`);
+    stream(state, 'prep.1.jsonl', said('line 11'));
+    await until('it goes on', () => f.out().includes('[prep] line 11\n'));
+    assert.equal(f.out().split('[prep] line 5\n').length - 1, 1, 'each line once');
+  } finally {
+    await f.stop();
+  }
+  // tail started after the worker: the last N lines of its log, then what comes next
+  const late = follow(state, { workers: true, workersOnly: true, isAlive, lines: 3 });
+  try {
+    await until('the last three', () => late.out().includes('[prep] line 11\n'));
+    assert.equal(late.out(), '[prep] line 9\n[prep] line 10\n[prep] line 11\n');
+    stream(state, 'prep.1.jsonl', said('line 12'));
+    await until('and what comes next', () => late.out().includes('[prep] line 12\n'));
+  } finally {
+    await late.stop();
+  }
+});
+
+test('a worker that finished before tail looked is still shown while the dispatcher lists it: a short worker', async () => {
+  const state = stateDir();
+  // the dispatcher is alive and lists the step; its process has already gone (the dispatcher has not reaped it yet)
+  const isAlive = (p) => p === 4242;
+  pids(state, { dispatcher: 4242, workers: { prep: 5151 } });
+  stream(state, 'prep.1.jsonl', said('started') + tool('t', 'Bash', { command: 'make' }) + said('finished'));
+  ago(join(state, 'logs', 'prep.1.jsonl'), 10000);
+  const one = await once(state, { workers: true, workersOnly: true, isAlive });
+  assert.equal(one.code, 0, `--no-follow finds it: ${one.err}`);
+  assert.equal(one.out, '[prep] started\n[prep] > Bash: make\n[prep] finished\n');
+  assert.ok(!one.err.includes('nothing to show'));
+  const f = follow(state, { workers: true, workersOnly: true, isAlive });
+  try {
+    await until('its lines', () => f.out().includes('[prep] finished\n'));
+    // reaped: the dispatcher no longer lists it, and nothing more of it is shown
+    pids(state, { dispatcher: 4242, workers: {} });
+    await sleep(60);
+    stream(state, 'prep.1.jsonl', said('too late'));
+    await sleep(60);
+    assert.ok(!f.out().includes('too late'));
+    assert.equal(f.out().split('[prep] finished\n').length - 1, 1);
+  } finally {
+    await f.stop();
+  }
+});
+
+test('a worker pids.json lists for a dispatcher that is gone is not shown, alive or not', async () => {
+  const state = stateDir();
+  pids(state, { dispatcher: 4242, workers: { prep: 5151 } });
+  stream(state, 'prep.1.jsonl', said('old news'));
+  // nothing is alive: the file is a dead dispatcher's
+  const dead = await once(state, { workers: true, workersOnly: true, isAlive: () => false });
+  assert.equal(dead.code, 1);
+  assert.equal(dead.out, '');
+  // the dispatcher is gone and the pid of its worker was handed to something else: still not a worker of ours
+  const reused = await once(state, { workers: true, workersOnly: true, isAlive: (p) => p === 5151 });
+  assert.equal(reused.code, 1);
+  assert.equal(reused.out, '');
+  // a dead dispatcher's file, a dead worker, with a live dispatcher.pid from a newer start: the old worker is still not shown
+  writeFileSync(join(state, 'dispatcher.pid'), '6000\n');
+  const newer = await once(state, { workers: true, workersOnly: true, isAlive: (p) => p === 6000 });
+  assert.equal(newer.out, '');
+});
+
 test('--no-follow and --lines: the last N lines, then exit; 1 when there is no log', async () => {
   const state = stateDir();
   log(state, 'dispatcher.log', Array.from({ length: 30 }, (_, i) => `12:00:${String(i).padStart(2, '0')} line ${i}\n`).join(''));
