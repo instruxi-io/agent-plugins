@@ -149,13 +149,8 @@ const tailLine = (p) => {
   }
 };
 
-/**
- * `check` and `launch` are the preflight and the detached start; a test gives its own, so the lines this prints can be run
- * without a real plan. With --foreground, `hooks` go to the dispatcher (run.mjs Dispatcher) and `onHeld(text, holder)`, when
- * given, is what happens when another dispatcher holds the graph, in place of printing `text` and exiting 2 (the Herdr
- * dispatcher pane follows that dispatcher instead).
- */
-export async function start(argv, env = process.env, { check = preflight, launch = spawn, hooks = undefined, onHeld = undefined } = {}) {
+/** `check` and `launch` are the preflight and the detached start; a test gives its own, so the lines this prints can be run without a real plan. */
+export async function start(argv, env = process.env, { check = preflight, launch = spawn } = {}) {
   const graph = graphArg(argv);
   const flag = (n) => flagValue(argv, n);
   const repoRoot = flag('--repo-root');
@@ -184,7 +179,6 @@ export async function start(argv, env = process.env, { check = preflight, launch
   if (foreground) {
     const held = await foregroundHeld(graph, argv, env);
     if (held) {
-      if (onHeld) return onHeld(held);
       process.stderr.write(held);
       return 2;
     }
@@ -241,7 +235,7 @@ export async function start(argv, env = process.env, { check = preflight, launch
     writeFileSync(join(dir, 'dispatcher.pid'), String(process.pid));
     process.stdout.write(`dispatching ${graph} in the foreground: pid ${process.pid}. Ctrl-C finishes running workers and exits; twice stops them now\n`);
     const { main: runtime } = await import('./dispatch/run.mjs');
-    return runtime(args.slice(3), env, { hooks });
+    return runtime(args.slice(3), env);
   }
   const out = openSync(join(dir, 'dispatcher.out'), 'a');
   const child = launch(process.execPath, args, { detached: true, stdio: ['ignore', out, out], env });

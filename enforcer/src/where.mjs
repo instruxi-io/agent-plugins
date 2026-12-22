@@ -1,5 +1,5 @@
 // Which graph, which server, where the credential is, which state directory: the one answer `enforcer where`, the
-// dispatcher's front door (dispatch, status, stop, preflight), the graph hooks and the Herdr glue share (plan section 5.3).
+// dispatcher's front door (dispatch, status, stop, preflight) and the graph hooks share (plan section 5.3).
 //
 // Server, highest first: --lite (the Graph Watch Lite app on this machine), then the base URL variable (config.mjs
 // BASE_URL_VAR), then the project's .enforcer/graph.json, then the saved sign-in (and the governor's centralUrl), then

@@ -1,12 +1,12 @@
 // `enforcer dispatch tail [<graph>] [--node <key>] [--workers|--workers-only] [--no-follow] [--lines N] [--color]`: follow what a
-// dispatcher and its workers write, as plain lines, in a terminal or a Herdr pane (plan WP1.1, finding F17).
+// dispatcher and its workers write, as plain lines, in a terminal (plan WP1.1, finding F17).
 //
 //   <graph>        the dispatcher's readable log, <state>/dispatcher.log
 //   --node <key>   that step's current attempt, <state>/logs/<key>[.e<epoch>].<attempt>.jsonl, as plain lines: what the
 //                  worker said, one line for each tool call, and its errors. When the next attempt starts, it moves on.
 //   --workers      the dispatcher's log and every running worker in one stream; a worker's lines start with `[<key>] `
-//   --workers-only the running workers' lines alone, not the dispatcher's own log: for a pane beside one that already shows
-//                  the dispatcher (the Herdr layout, src/herdr/layout.mjs), where both would print it twice
+//   --workers-only the running workers' lines alone, not the dispatcher's own log: for a view beside one that already shows
+//                  the dispatcher, where both would print it twice
 //
 // Every line goes through the redaction a worker's stream gets when the worker exits (logs.mjs redactText: the literal keys
 // the process knows, then the patterns of src/graph/redact.mjs) BEFORE it is printed. A live stream is not redacted on
