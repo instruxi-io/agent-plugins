@@ -169,6 +169,19 @@ const counts = (out) => {
 };
 const sections = (c) => c.review + c.gates + c.held + c.other;
 
+test('the nodes line counts cancelled steps only when there are any', async () => {
+  const m = liteShaped();
+  const s = await serve(m);
+  try {
+    assert.match((await status(s.url)).out, /^nodes: 1 done, 7 open, /m);
+    m.nodes.push({ id: 'n-closed', key: 'closed', type: 'task', status: 'cancelled', title: 'Not taken' });
+    const r = await status(s.url);
+    assert.match(r.out, /^nodes: 1 done, 1 cancelled, 7 open, /m, r.out);
+  } finally {
+    s.close();
+  }
+});
+
 for (const [label, shape] of [
   ['Graph Watch Lite (rows list their actions, the frontier says what is held)', liteShaped],
   ['the hosted service before held and actions (the kind and the decided run decide)', hostedShaped],

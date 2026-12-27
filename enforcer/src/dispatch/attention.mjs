@@ -190,7 +190,7 @@ export function needsYou(nodes, reviewItems = [], readyIds = new Set()) {
   const decidableAlone = (n) => {
     if (!['active', 'ready'].includes(n.status)) return false;
     const deps = n.depends_on || n.prerequisites || n.requires;
-    return Array.isArray(deps) ? deps.every((d) => (byId.get(d?.id ?? d?.key ?? d) || {}).status === 'done') : true;
+    return Array.isArray(deps) ? deps.every((d) => ['done', 'cancelled'].includes(byId.get(d?.id ?? d?.key ?? d)?.status)) : true;
   };
   for (const n of nodes) {
     if (n.type !== 'gate' || ['done', 'cancelled'].includes(n.status)) continue;

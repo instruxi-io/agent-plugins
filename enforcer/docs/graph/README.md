@@ -202,6 +202,16 @@ standalone server added with `claude mcp add`). Keep the one your session shows.
 
 A `type: gate` node is decided by a person through `graph_decide` (or the portal), never claimed with `graph_next_work`. If you find yourself holding a gate, report it `cancelled` with a note and tell the person. The report hook attaches the note `this is a gate: decide it with graph_decide, do not report it` and runs no acceptance line for a gate.
 
+`data.proceed` lists the decisions that release the work behind the gate; any other decision holds the gate as `blocked`. `data.branches` chooses which dependent steps run: when the decision moves the gate to `done`, the targets of the rule that names it run, and the other targets (with every step reachable only through them) are closed as `cancelled`; a closed step that already started is left as it is. A "now or later" gate:
+
+```json
+{"options": ["approve", "later"],
+ "branches": [{"when": {"decision": ["approve"]}, "to": ["<step key>"]},
+              {"else": true, "to": []}]}
+```
+
+Each target must require the gate directly, and the `else` rule is required and last. Here `later` releases the gate and closes `<step key>`. With `proceed`, a decision that holds the gate branches nothing, and `when` may name only proceeding decisions. A closed step reopens on a graph reset; otherwise only a graph admin can reopen it, by hand, and that is recorded.
+
 An agent that finds a gate ready, or any other item waiting on a person (an open review item, a node failed on a human decision), asks the person in the same turn: with `AskUserQuestion` when the session has it, else by giving the filled-in `! graphwatch decide <graph> <gate> <decision>` / `! graphwatch resolve <graph> <item> <action>` commands (the item's own actions: `retry|approve` for `rejections_exhausted`, for example; the dispatcher's lines print them). See the skill's "When a person must answer" section.
 
 ## Hooks

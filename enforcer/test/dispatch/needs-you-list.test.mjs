@@ -246,6 +246,15 @@ test('a gate on the frontier is offered whatever its status; without a frontier 
   assert.equal((await attentionItems([{ ...b, status: 'done' }, waits], { frontier: null })).items.length, 1);
 });
 
+test('without a frontier a cancelled prerequisite is finished, so the gate behind it is offered', async () => {
+  const closed = { id: 'b1', key: 'bake', type: 'task', status: 'cancelled' };
+  const gate = { id: 'g1', key: 'sign-off', type: 'gate', status: 'active', depends_on: ['b1'] };
+  assert.deepEqual(
+    (await attentionItems([closed, gate], { frontier: null })).items.map((i) => i.ref),
+    ['sign-off'],
+  );
+});
+
 test('a gate held by its decision is listed once, even when the frontier also holds it', async () => {
   const g = { id: 'n2', key: 'budget', type: 'gate', status: 'blocked', data: { options: ['yes', 'no'], proceed: ['yes'] } };
   const frontier = Object.assign([{ id: 'n2', key: 'budget' }], { held: [{ node_id: 'n2', key: 'budget', why: 'gate_held' }] });
