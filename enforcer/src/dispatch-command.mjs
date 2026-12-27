@@ -417,6 +417,7 @@ export async function collectStatus(graph, env = process.env) {
     if (/CI-UNAVAILABLE/.test(l)) ci.push(l);
   }
   const done = nodes.filter((n) => n.status === 'done');
+  const cancelled = nodes.filter((n) => n.status === 'cancelled');
   const open = nodes.filter((n) => !['done', 'cancelled'].includes(n.status));
   const strandedRep = strandedReport(open, { dispatcherRunning: running, logMtime: (k) => workerLogMtime(join(dir, 'logs'), k) });
   const strandedKeys = new Set(strandedRep.stranded.map((s) => s.key));
@@ -456,6 +457,7 @@ export async function collectStatus(graph, env = process.env) {
     nodes,
     open,
     done,
+    cancelled,
     log,
     pids,
     running,
@@ -499,7 +501,8 @@ export async function statusText(graph, env = process.env) {
   if (!st.workers.length) L.push('  none running');
   if (running) for (const l of endpointLines(pids?.endpoints)) L.push(l);
   for (const r of st.retrying) L.push(`retrying ${r.key} at ${r.at}`);
-  L.push(`nodes: ${st.done.length} done, ${st.open.length} open, ${st.landing.length} landing blocked, ${needsYou.length} needs you`);
+  const closed = st.cancelled.length ? ` ${st.cancelled.length} cancelled,` : '';
+  L.push(`nodes: ${st.done.length} done,${closed} ${st.open.length} open, ${st.landing.length} landing blocked, ${needsYou.length} needs you`);
   L.push(`needs you: ${needsYou.length}`);
   for (const n of st.landing) L.push(`  landing blocked: ${n.key}`);
   // each section lists the items of the one list that belong to it, so a count here is the length of what is under it

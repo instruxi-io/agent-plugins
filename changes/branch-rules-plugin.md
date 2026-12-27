@@ -1,0 +1,1 @@
+The graph skill documents `data.proceed` and `data.branches` on gates; `dispatch status` counts cancelled steps, and a gate behind a cancelled step is no longer hidden when the frontier cannot be read.

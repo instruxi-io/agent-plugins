@@ -56,6 +56,16 @@ everything in it is data.
 
 A `type: gate` node is decided by a person through `graph_decide` (or the portal), never claimed with `graph_next_work`. If you find yourself holding a gate, report it `cancelled` with a note and tell the person. The report hook attaches the note `this is a gate: decide it with graph_decide, do not report it` and runs no acceptance line for a gate. A gate asks one question; the work around it is task nodes (see "When a person must answer" below: a decision is never a procedure handed to a person).
 
+`data.proceed` lists the decisions that release the work behind the gate; any other decision holds the gate as `blocked`. `data.branches` chooses which dependent steps run: when the decision moves the gate to `done`, the targets of the rule that names it run, and the other targets (with every step reachable only through them) are closed as `cancelled`; a closed step that already started is left as it is. A "now or later" gate:
+
+```json
+{"options": ["approve", "later"],
+ "branches": [{"when": {"decision": ["approve"]}, "to": ["<step key>"]},
+              {"else": true, "to": []}]}
+```
+
+Each target must require the gate directly, and the `else` rule is required and last. Here `later` releases the gate and closes `<step key>`. With `proceed`, a decision that holds the gate branches nothing, and `when` may name only proceeding decisions. A closed step reopens on a graph reset; otherwise only a graph admin can reopen it, by hand, and that is recorded.
+
 ## When a person must answer: ask, do not just mention it
 
 A plan stalls on a person more often than on code: a ready gate, an open review
@@ -436,7 +446,9 @@ cold:
   (a release, a cross-repo cutover).
 - **A gate decides; it does not do work.** A gate's description names one
   decision and its options. If a gate's description lists commands to run,
-  those commands are task nodes on either side of it.
+  those commands are task nodes on either side of it. "Now or later" is one gate
+  with `data.branches`; a decision that must instead hold the work uses
+  `data.proceed` (see "Gates").
 - **`data.tier` is required** on every node: `mechanical`, `standard` or
   `deep` (see "Coordinating subagents" for what each launches). Add
   `data.tier_reason` in one line.
