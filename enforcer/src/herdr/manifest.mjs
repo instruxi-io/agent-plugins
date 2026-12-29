@@ -8,7 +8,8 @@
 //   - the plan pane is a tab: a split is about half the width, too narrow for the full layouts; needs-you and the picker
 //     are popups, the log a split;
 //   - min_herdr_version is required and enforced at link time; 0.9.5 is what the spike ran (lower is untested);
-//   - linux and macos only: the viewer's live view needs stty.
+//   - linux and macos only: the viewer's live view needs stty;
+//   - the lite pane runs Graph Watch Lite's core (`gwlite serve`) for a person who has not started the app, in a tab.
 // One action per pane but the workers' (keys bind to actions, not to panes), plus `open-layout` (all of the plan, dispatcher and log panes in
 // one tab: src/herdr/layout.mjs), `status`, `stop` and `stop-now`.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -47,6 +48,9 @@ export const PANES = [
   // the workers' lines without the dispatcher's own, for beside the dispatcher pane: opened by `open-layout` (layout.mjs), which
   // is its action, and not by a key of its own. Its own title, as the log's would say "Dispatcher and workers" over lines of the workers
   { id: 'workers', title: 'Workers', placement: 'split' },
+  // Graph Watch Lite's core, started here or followed when it runs already (lite-pane.mjs): a service, not something to watch
+  // all day, so a tab of its own. Its action opens it once: pressed again it shows the one that is open
+  { id: 'lite', title: 'Graph Watch Lite', placement: 'tab', action: 'start-lite', actionTitle: 'Graph Watch: start Lite' },
 ];
 
 /**

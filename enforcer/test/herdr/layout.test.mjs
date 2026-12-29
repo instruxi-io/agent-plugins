@@ -779,7 +779,8 @@ test('the server cannot be found: nothing is opened, a notification says why, ex
   assert.equal(r.code, 1);
   assert.match(r.out, /Graph Watch cannot reach the server for graph g-x/);
   assert.match(r.out, /Nothing was opened\./);
-  assert.match(r.out, /Start the Graph Watch Lite app/);
+  assert.match(r.out, /the Graph Watch Lite app/);
+  assert.match(r.out, /"Graph Watch: start Lite" in Herdr \(prefix, Alt\+r, or `herdr plugin action invoke instruxi\.graphwatch\.start-lite`\)/);
   const calls = s.calls();
   assert.ok(
     calls.every((a) => a[0] === 'notification'),

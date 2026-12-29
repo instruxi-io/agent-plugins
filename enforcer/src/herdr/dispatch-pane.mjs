@@ -260,7 +260,7 @@ export async function dispatchPane(
     followPollMs = FOLLOW_POLL_MS,
   } = {},
 ) {
-  const t = await targetFor(ctx, { argv, env, io, fetchImpl, pickImpl });
+  const t = await targetFor(ctx, { argv, env, io, fetchImpl, pickImpl, call });
   if ('code' in t) return t.code;
   const signals = io.signals || process;
   // the dispatcher reads its server and key from its environment, as `enforcer dispatch` does (src/where.mjs). It is

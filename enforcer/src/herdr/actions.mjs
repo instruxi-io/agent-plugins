@@ -1,7 +1,8 @@
 // The plugin's actions (`enforcer herdr action <name>`, plan WP1.2): one per pane, which opens it with the flags its
 // placement takes (herdr.mjs paneOpenArgs: split and zoomed --target-pane, the pane the action ran from or the context's
 // focused pane; tab --workspace; overlay and popup neither; never --cwd), and `status`, one Herdr notification with the
-// plan's counts, `stop` and `stop-now` for the plan's dispatcher, and `open-layout`, which opens the plan, the dispatcher and
+// plan's counts, `stop` and `stop-now` for the plan's dispatcher, `start-lite`, which opens the Graph Watch Lite pane or shows
+// the one that is open (lite-pane.mjs), and `open-layout`, which opens the plan, the dispatcher and
 // the worker log together (layout.mjs). An action has no pane of its own and its output goes to Herdr's plugin log, so it prints one line and
 // exits. The pane it opens finds the graph itself (resolve.mjs).
 import { BASE_URL_VAR } from '../config.mjs';
@@ -105,6 +106,14 @@ export async function actionMain(name, ctx, { env = process.env, out = (s) => pr
       return 2;
     }
     return (await import('./layout.mjs')).layoutAction(ctx, { env, out, call });
+  }
+  if (name === 'start-lite') {
+    if (!ctx.inHerdr) {
+      out(`${name} opens a Herdr pane: run it from Herdr (HERDR_ENV=1 and HERDR_BIN_PATH are not set here)\n`);
+      return 2;
+    }
+    // opened once: pressed again it shows the Lite pane that is open (lite-pane.mjs)
+    return (await import('./lite-pane.mjs')).startLiteAction(ctx, { out, call });
   }
   const pane = paneForAction(name);
   if (!pane) {

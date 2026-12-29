@@ -9,6 +9,7 @@
 //                 .enforcer/graph.json, else the plan picked for the workspace; with neither, the servers the picker lists
 //   credential    where its credential is found: a label, never the value (the token file's path for the Lite app)
 //   lite          whether the Graph Watch Lite app is running and verified; a failure only when this workspace needs it
+//   lite-core     where Graph Watch Lite's core (gwlite) is, as the lite pane finds it; a note, never a failure, when it is not
 //   plan          which plan the workspace has (without one the Plan pane asks which plan: not a failure)
 //   pane-command  node, which every pane command starts with, is on PATH, as this shell sees it (not as the panes' do: it
 //                 says so); and whether this is run inside Herdr
@@ -25,9 +26,11 @@ import { LITE_FLAG } from '../where.mjs';
 import { herdrContext, pluginStateDir } from './context.mjs';
 import { runHerdr } from './herdr.mjs';
 import { MIN_HERDR_VERSION, PACKAGE_ROOT, PLUGIN_ID, packageVersion } from './manifest.mjs';
+import { findLiteCore, notFoundLines } from './lite-pane.mjs';
 import { MIN_GRAPHWATCH, checkGraphwatch } from './panes.mjs';
 import { NOT_SIGNED_IN, pickSources, serverLabel } from './pick.mjs';
 import { PICKS_FILE, chooseGraph, resolveTarget } from './resolve.mjs';
+import { startLiteHint } from './snippets.mjs';
 import { HERDR_INSTALL, findHerdr, herdrError, herdrVersion, versionAtLeast, which } from './tools.mjs';
 
 export const DOCTOR_HELP = `usage: enforcer herdr doctor [--json]
@@ -162,7 +165,23 @@ async function answers(port, fetchImpl) {
   }
 }
 
-const START_LITE = 'Start the Graph Watch Lite app on this machine, then run doctor again.';
+const START_LITE = `Start the Graph Watch Lite app on this machine, \`gwlite serve\`, or ${startLiteHint()}, then run doctor again.`;
+/** The fix for a Lite that is needed and not running: the app, `gwlite serve`, or the Herdr action that runs it in a pane. */
+const START_LITE_ANY = `Start the Graph Watch Lite app, \`gwlite serve\`, or ${startLiteHint()}, then run doctor again.`;
+
+/**
+ * Where Graph Watch Lite's core is, as the lite pane looks for it (lite-pane.mjs findLiteCore). Never a failure: a person
+ * who uses only the hosted service has no need of it.
+ */
+function liteCoreCheck(env, platform) {
+  const found = findLiteCore({ env, platform });
+  const data = { path: found.path, from: found.from, looked: found.looked };
+  if (found.path) return check('lite-core', 'Lite core', 'ok', `${found.path} (from ${found.from})`, { data });
+  return check('lite-core', 'Lite core', 'info', `not found (looked at ${found.looked.join(', ')}); needed only to start Graph Watch Lite from Herdr`, {
+    fix: notFoundLines(found).slice(1).join(' '),
+    data,
+  });
+}
 
 /** What the doctor says about the Lite app, as data. */
 const liteFacts = (app) => ({
@@ -262,7 +281,7 @@ async function planChecks(res, choice, env, fetchImpl) {
   else if (onLite)
     out.push(
       check('lite', 'Lite', 'fail', `${app.reason}; the plan ${choice.graph} is on the Lite app (${from})`, {
-        fix: 'Start the Graph Watch Lite app (or `gwlite serve`), then run doctor again.',
+        fix: START_LITE_ANY,
         data: liteFacts(app),
       }),
     );
@@ -270,7 +289,7 @@ async function planChecks(res, choice, env, fetchImpl) {
     if (!(await answers(port, fetchImpl)))
       out.push(
         check('lite', 'Lite', 'fail', `${app.reason}; this workspace's server is on this machine (${res.server}) and nothing answers there`, {
-          fix: 'Start the Graph Watch Lite app (or `gwlite serve`), then run doctor again.',
+          fix: START_LITE_ANY,
           data: liteFacts(app),
         }),
       );
@@ -329,7 +348,7 @@ async function pickerChecks(ctx, env, fetchImpl) {
         'fail',
         `no plan is chosen for this workspace, and the picker has no server to list plans from${skipped.length ? ` (${skipped.map((s) => `${name(s)}: ${NOT_SIGNED_IN}`).join('; ')})` : ''}`,
         {
-          fix: 'Sign in with `enforcer login` (or /enforcer:login in Claude Code), or start the Graph Watch Lite app, then run doctor again.',
+          fix: `Sign in with \`enforcer login\` (or /enforcer:login in Claude Code), or start the Graph Watch Lite app or ${startLiteHint()}, then run doctor again.`,
           data: { ...serverData, error: 'no server' },
         },
       ),
@@ -478,6 +497,7 @@ export async function runDoctor({
     pluginResult,
     gw,
     ...server.checks,
+    liteCoreCheck(env, platform),
     planCheck(workspace, server.choice, server.picksFile),
     paneCommandCheck(env, ctx, { runSync, platform }),
   ];

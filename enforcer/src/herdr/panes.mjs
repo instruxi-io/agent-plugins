@@ -17,6 +17,8 @@
 //   log        enforcer dispatch tail <graph> --workers.
 //   pick       the plans on the hosted service and on the local Lite app; choosing one opens the plan pane.
 //   dispatch   the plan's dispatcher, in this pane, with the sidebar row and notifications (dispatch-pane.mjs).
+//   lite       Graph Watch Lite's core: started here in a session of its own, or followed when it runs (lite-pane.mjs).
+// A pane whose plan is on Lite while Lite is not running says how to start it and, inside Herdr, starts it on s (targetFor).
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,6 +28,7 @@ import { DISPATCHER_PANE_FILE, OPEN_BASE_VAR, OPEN_CWD_VAR, OPEN_GRAPH_VAR, OPEN
 import { fireHerdr, herdr, openPane, releaseArgs, reportArgs, sequence, tokenArgs } from './herdr.mjs';
 import { PACKAGE_ROOT } from './manifest.mjs';
 import { chooseGraph, resolveTarget, savePick } from './resolve.mjs';
+import { startLiteHint } from './snippets.mjs';
 
 /** The oldest graphwatch the panes work with: --status-file, --layout auto, small panes and SIGHUP (v0.13.0). */
 export const MIN_GRAPHWATCH = [0, 13, 0];
@@ -67,25 +70,46 @@ export function keepHangup(signals = process, exit = (c) => process.exit(c)) {
  * Wait for one key (raw mode on a terminal, restored after), the end of input, or SIGHUP. Resolves 'key', 'end' or
  * 'hangup'.
  */
-export function waitForKey({ stdin = process.stdin, signals = process } = {}) {
+export async function waitForKey(io = {}) {
+  return (await pressKey(io)).why;
+}
+
+/**
+ * waitForKey, and which key: resolves {why: 'key'|'end'|'hangup'|'aborted', key} with `key` the text the key sent ('' otherwise).
+ * `signals` also ends it on SIGTERM and SIGINT when `stopSignals` is set (a pane that waits for a choice, not only a key), and
+ * `cancel` (an AbortSignal; not `abort`, which a process object has) ends it with why 'aborted' (a wait that something else may end first).
+ */
+export function pressKey({ stdin = process.stdin, signals = process, stopSignals = false, cancel = /** @type {AbortSignal|null} */ (null) } = {}) {
   return new Promise((resolve) => {
     const tty = !!stdin.isTTY;
     const wasRaw = !!stdin.isRaw;
+    let key = '';
     const done = (why) => {
       stdin.off('data', onData);
       stdin.off('end', onEnd);
       signals.off('SIGHUP', onHup);
+      if (stopSignals) for (const sig of ['SIGTERM', 'SIGINT']) signals.off(sig, onHup);
+      cancel?.removeEventListener('abort', onAbort);
       if (tty) {
         try {
           stdin.setRawMode?.(wasRaw);
         } catch {}
       }
       stdin.pause();
-      resolve(why);
+      resolve({ why, key });
     };
-    const onData = () => done('key');
+    const onData = (d) => {
+      key = String(d ?? '');
+      done('key');
+    };
     const onEnd = () => done('end');
     const onHup = () => done('hangup');
+    const onAbort = () => done('aborted');
+    if (cancel?.aborted) {
+      resolve({ why: 'aborted', key });
+      return;
+    }
+    cancel?.addEventListener('abort', onAbort);
     if (tty) {
       try {
         stdin.setRawMode?.(true);
@@ -94,6 +118,7 @@ export function waitForKey({ stdin = process.stdin, signals = process } = {}) {
     stdin.on('data', onData);
     stdin.on('end', onEnd);
     signals.on('SIGHUP', onHup);
+    if (stopSignals) for (const sig of ['SIGTERM', 'SIGINT']) signals.on(sig, onHup);
     stdin.resume();
   });
 }
@@ -413,25 +438,32 @@ export function startReporter({
  * The graph and server for a pane: the order of resolve.mjs, then the picker when none says. Returns the target, or
  * {code} when the person was told why there is none (and has pressed a key).
  */
-export async function targetFor(ctx, { argv, env, io, fetchImpl, pickImpl }) {
+export async function targetFor(ctx, { argv, env, io, fetchImpl, pickImpl, call = herdr }) {
   let choice = chooseGraph(ctx, { argv, env });
   if (!choice) {
     const { pickPlan } = await import('./pick.mjs');
-    const picked = await (pickImpl || pickPlan)(ctx, { env, io, fetchImpl });
+    const picked = await (pickImpl || pickPlan)(ctx, { env, io, fetchImpl, call });
     if (picked.code !== undefined) return { code: picked.code };
     choice = { graph: picked.graph, base: picked.server, lite: picked.lite, from: 'picked' };
     savePick(ctx, { graph: choice.graph, base: choice.lite ? null : choice.base, lite: choice.lite });
   }
   const t = await resolveTarget(ctx, choice, { env, fetchImpl });
-  if (t.error || !t.server)
-    return {
-      code: await problem(io, [
-        `Graph Watch cannot reach the server for graph ${t.graph}: ${t.error || 'no server resolved'}.`,
-        t.lite || choice.lite
-          ? 'Start the Graph Watch Lite app on this machine, then open this pane again.'
-          : `Check the base_url in ${choice.from.endsWith('.json') ? choice.from : '.enforcer/graph.json'}, or run: enforcer where ${t.graph}`,
-      ]),
-    };
+  if (t.error || !t.server) {
+    const onLite = !!(t.lite || choice.lite);
+    const lines = [
+      `Graph Watch cannot reach the server for graph ${t.graph}: ${t.error || 'no server resolved'}.`,
+      onLite
+        ? `Start Graph Watch Lite${ctx.inHerdr ? ': press s here (this pane tries again once it answers), or use' : ' with'} ${startLiteHint()}, the Graph Watch Lite app or \`gwlite serve\`, then open this pane again.`
+        : `Check the base_url in ${choice.from.endsWith('.json') ? choice.from : '.enforcer/graph.json'}, or run: enforcer where ${t.graph}`,
+    ];
+    // inside Herdr, s opens the Lite pane and this pane tries again once Lite answers (lite-pane.mjs)
+    if (onLite && ctx.inHerdr) {
+      const { offerLite } = await import('./lite-pane.mjs');
+      if (await offerLite(ctx, io, lines, { env, fetchImpl, call })) return targetFor(ctx, { argv, env, io, fetchImpl, pickImpl, call });
+      return { code: 1 };
+    }
+    return { code: await problem(io, lines) };
+  }
   return t;
 }
 
@@ -442,7 +474,7 @@ export async function planPane(
   ctx,
   { argv = [], env = process.env, io = process, fetchImpl = globalThis.fetch, spawnImpl = spawn, run = spawnSync, call = herdr, pickImpl = null } = {},
 ) {
-  const t = await targetFor(ctx, { argv, env, io, fetchImpl, pickImpl });
+  const t = await targetFor(ctx, { argv, env, io, fetchImpl, pickImpl, call });
   if ('code' in t) return t.code;
   const gw = checkGraphwatch({ env, run });
   if (!gw.ok) return problem(io, gw.problem);
@@ -532,7 +564,7 @@ export async function pickPane(
   { env = process.env, io = process, fetchImpl = globalThis.fetch, spawnImpl = spawn, run = spawnSync, call = herdr, pickImpl = null } = {},
 ) {
   const { pickPlan } = await import('./pick.mjs');
-  const picked = await (pickImpl || pickPlan)(ctx, { env, io, fetchImpl });
+  const picked = await (pickImpl || pickPlan)(ctx, { env, io, fetchImpl, call });
   if (picked.code !== undefined) return picked.code;
   savePick(ctx, { graph: picked.graph, base: picked.lite ? null : picked.server, lite: picked.lite });
   const values = openEnv(picked);
@@ -553,6 +585,8 @@ export async function pickPane(
 
 /** `enforcer herdr pane dispatch`: the dispatcher in this pane (dispatch-pane.mjs, loaded when it is opened). */
 const dispatchPaneCommand = async (ctx, opts) => (await import('./dispatch-pane.mjs')).dispatchPane(ctx, opts);
+/** `enforcer herdr pane lite`: Graph Watch Lite's core, started here or followed (lite-pane.mjs). */
+const litePaneCommand = async (ctx, opts) => (await import('./lite-pane.mjs')).litePane(ctx, opts);
 
 export const PANE_COMMANDS = {
   plan: planPane,
@@ -561,4 +595,5 @@ export const PANE_COMMANDS = {
   workers: (ctx, opts) => logPane(ctx, { ...opts, workersOnly: true }),
   pick: pickPane,
   dispatch: dispatchPaneCommand,
+  lite: litePaneCommand,
 };

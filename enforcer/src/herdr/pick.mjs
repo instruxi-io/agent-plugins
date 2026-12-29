@@ -6,7 +6,9 @@ import { emitKeypressEvents } from 'node:readline';
 import { BASE_URL_VAR, resolveConfig } from '../config.mjs';
 import { isHosted, sameServer } from '../other-server.mjs';
 import { applyServer, resolveServer } from '../where.mjs';
+import { herdr } from './herdr.mjs';
 import { problem } from './panes.mjs';
+import { startLiteHint } from './snippets.mjs';
 
 /** How long one server's list may take. */
 export const LIST_TIMEOUT_MS = 20000;
@@ -190,17 +192,29 @@ export function chooseRow(rows, { stdin = process.stdin, stdout = process.stdout
  * The picker: list, choose. Resolves {graph, server, lite} for the plan chosen, or {code} when there was none to choose
  * (the person was told why and pressed a key) or the person cancelled.
  */
-export async function pickPlan(ctx, { env = process.env, io = process, fetchImpl = globalThis.fetch, sourcesImpl = pickSources, listImpl = serverPlans } = {}) {
+export async function pickPlan(
+  ctx,
+  { env = process.env, io = process, fetchImpl = globalThis.fetch, sourcesImpl = pickSources, listImpl = serverPlans, call = herdr } = {},
+) {
   const out = io.stdout || process.stdout;
   out.write('Looking for plans...\n');
   const sources = await sourcesImpl(ctx, { env, fetchImpl });
   const { rows, errors } = await listPlans(sources, { env, fetchImpl, listImpl });
   if (!rows.length) {
     const lines = ['No plan to show.'];
-    if (!sources.length) lines.push('No server was found: sign in with `enforcer login`, or start the Graph Watch Lite app.');
+    if (!sources.length)
+      lines.push(
+        `No server was found: sign in with \`enforcer login\`, or start Graph Watch Lite${ctx.inHerdr ? ' (press s here)' : ''} with ${startLiteHint()} or the Graph Watch Lite app.`,
+      );
     for (const e of errors) lines.push(`Could not list ${e.label}: ${e.error}`);
     if (sources.length && !errors.length) lines.push(`No plans on ${sources.map((s) => serverLabel(s.server, s.lite)).join(' or ')} yet.`);
     lines.push('Add .enforcer/graph.json with a graph_id to the workspace directory to open a plan without picking.');
+    // inside Herdr, with nothing to list from, s opens the Lite pane and the picker looks again once Lite answers (lite-pane.mjs)
+    if (!sources.length && ctx.inHerdr) {
+      const { offerLite } = await import('./lite-pane.mjs');
+      if (await offerLite(ctx, io, lines, { env, fetchImpl, call })) return pickPlan(ctx, { env, io, fetchImpl, sourcesImpl, listImpl, call });
+      return { code: 1 };
+    }
     return { code: await problem(io, lines) };
   }
   const row = await chooseRow(rows, { stdin: io.stdin || process.stdin, stdout: out, signals: io.signals || process, errors });

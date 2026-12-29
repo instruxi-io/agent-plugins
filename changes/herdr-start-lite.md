@@ -1,0 +1,1 @@
+Herdr: a Graph Watch Lite tab (`start-lite`, prefix+Alt+r) starts `gwlite serve` in a session of its own when Lite is not running and stops it cleanly when the tab closes, or follows the instance that runs; the doctor shows where the core is, and every pane that stopped because Lite is not running says how to start it (and starts it on `s` inside Herdr).

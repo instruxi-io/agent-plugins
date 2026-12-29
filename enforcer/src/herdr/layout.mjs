@@ -45,6 +45,7 @@ import {
 } from './herdr.mjs';
 import { paneById } from './manifest.mjs';
 import { chooseGraph, resolveTarget } from './resolve.mjs';
+import { startLiteHint } from './snippets.mjs';
 
 /**
  * The layout, in the order it is opened. `of` is the step whose pane this one splits, and `direction` where it goes. The plan
@@ -292,7 +293,9 @@ export async function layoutAction(ctx, { env = process.env, out = (s) => proces
   if (t.error || !t.server)
     return fail([
       `Graph Watch cannot reach the server for graph ${t.graph}: ${t.error || 'no server resolved'}. Nothing was opened.`,
-      t.lite || choice.lite ? 'Start the Graph Watch Lite app on this machine and try again.' : `Run: enforcer where ${t.graph}`,
+      t.lite || choice.lite
+        ? `Start Graph Watch Lite with ${startLiteHint()}, the Graph Watch Lite app or \`gwlite serve\`, and try again.`
+        : `Run: enforcer where ${t.graph}`,
     ]);
   const r = await openLayout(ctx, { graph: t.graph, server: t.server, lite: t.lite }, { call });
   if (r.ok) {

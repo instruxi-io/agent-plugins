@@ -14,6 +14,8 @@ A plan opens in Herdr in four ways, each a pane you open with one key, and its d
 
 There is also a **status** key that does not open a pane: it shows one Herdr notification, such as `Graph Watch: <plan id>: 4 need you, 2 running, 1 of 8 done`, and two keys that stop the plan's dispatcher on this machine: **stop** (running workers finish, no new one starts) and **stop now** (workers are stopped at once and their steps given back).
 
+One more key, **start Lite**, runs Graph Watch Lite itself in a tab of its own when it is not running yet, so you do not have to start the app first ("Run Graph Watch Lite from Herdr" below).
+
 While a plan tab or a dispatcher pane is open, it also writes to Herdr's sidebar. The agent list shows a row called `graphwatch` that is marked blocked when something needs you, working while steps run and idle otherwise. A line of text on that row, and on the row of the workspace itself in the space list, says `4 need you` while anything does, and shows nothing while nothing does. Only one pane does this for a plan at a time: while a dispatcher pane runs the plan, that pane has the row and the plan tab stands back; when the dispatcher ends, the plan tab takes the row back within a second or two. With neither open the sidebar shows nothing about the plan.
 
 ## Install in three commands
@@ -46,6 +48,7 @@ To take it out: `herdr plugin unlink instruxi.graphwatch` (Herdr must be running
 | Dispatcher | a split beside the focused pane | the dispatcher itself (`enforcer dispatch <plan> --foreground --attend`), with the sidebar report alongside |
 | Workers | the bottom right of the layout (below); no key of its own | `enforcer dispatch tail <plan> --workers-only`: the running workers' lines, each starting with its step, and not the dispatcher's own |
 | Pick a plan | a popup, 80% by 70% | a list of the plans on your servers |
+| Graph Watch Lite | a new tab in the current workspace | `gwlite serve`, Graph Watch Lite's core, when it is not running yet; else its log ("Run Graph Watch Lite from Herdr" below) |
 
 Nothing opens by itself: a pane opens when you press its key (or run it from a shell, below).
 
@@ -64,6 +67,7 @@ Herdr has one prefix key (Ctrl-B unless you changed it). Press it, let go, then 
 | prefix, Alt+d | run the dispatcher in a split |
 | prefix, Alt+x | stop the dispatcher: running workers finish |
 | prefix, Alt+k | stop the dispatcher now: steps given back |
+| prefix, Alt+r | start Graph Watch Lite in a tab of its own, or show the tab it runs in |
 
 ```toml
 [[keys.command]]
@@ -119,11 +123,17 @@ key = "prefix+alt+k"
 type = "plugin_action"
 command = "instruxi.graphwatch.stop-now"
 description = "Graph Watch: stop the dispatcher now"
+
+[[keys.command]]
+key = "prefix+alt+r"
+type = "plugin_action"
+command = "instruxi.graphwatch.start-lite"
+description = "Graph Watch: start Lite"
 ```
 
 Change any key you like: the part that matters is the `command`. Alt reaches Herdr only when your terminal sends it as Escape followed by the letter; if Alt+p does nothing, set that option in your terminal (iTerm2 calls it "Left Option key: Esc+"), or pick another key.
 
-Without a key, from any shell: `herdr plugin action invoke instruxi.graphwatch.open-plan`, and the same with `open-needs-you`, `open-log`, `open-layout`, `pick`, `status`, `dispatch`, `stop` and `stop-now`.
+Without a key, from any shell: `herdr plugin action invoke instruxi.graphwatch.open-plan`, and the same with `open-needs-you`, `open-log`, `open-layout`, `pick`, `status`, `dispatch`, `stop`, `stop-now` and `start-lite`.
 
 ## The sidebar snippet
 
@@ -166,10 +176,11 @@ A line is marked `ok`, `FAIL`, `info` (nothing is wrong, but it is worth knowing
 | Plugin | `could not ask Herdr for its plugins` | Run `herdr plugin list` yourself to see why. |
 | graphwatch | `graphwatch is not on PATH` | Download graphwatch v0.13.0 or later from <https://github.com/instruxi-io/graphwatch/releases> and put it on the `PATH` Herdr's panes get. |
 | graphwatch | `graphwatch 0.12.1 is too old for this pane` | Install v0.13.0 or later. Panes need the `--status-file` option it added. A build you made from source says `dev` and is accepted when it has that option. |
-| Server | the resolver's own sentence | Run `enforcer where` in the workspace's directory: it shows where the server is read from. For a plan on this machine, start the Graph Watch Lite app. |
-| Server | `the picker has no server to list plans from` | The workspace has no plan, and neither the hosted service (you are not signed in) nor the Lite app (it is not running) is there to list plans from. Run `enforcer login`, or start the Graph Watch Lite app. |
+| Server | the resolver's own sentence | Run `enforcer where` in the workspace's directory: it shows where the server is read from. For a plan on this machine, start Graph Watch Lite: prefix, Alt+r in Herdr, the app, or `gwlite serve`. |
+| Server | `the picker has no server to list plans from` | The workspace has no plan, and neither the hosted service (you are not signed in) nor the Lite app (it is not running) is there to list plans from. Run `enforcer login`, or start Graph Watch Lite (prefix, Alt+r in Herdr, or the app). |
 | Credential | `none found for <server>` | For Lite, start the app: it writes its token file when it starts. For a hosted plan, run `enforcer login`. Either way you can export `ENFORCER_API_KEY` instead. The doctor shows only where the key was found (`Lite token file`, `saved sign-in`, `ENFORCER_API_KEY`), never the key. |
-| Lite | `Graph Watch Lite is not running` | The workspace's server is on this machine and nothing answers there. Start the Graph Watch Lite app (or `gwlite serve`), then run the doctor again. |
+| Lite | `Graph Watch Lite is not running` | The workspace's server is on this machine and nothing answers there. Start it from Herdr with prefix, Alt+r (or `herdr plugin action invoke instruxi.graphwatch.start-lite`), or start the Graph Watch Lite app, or run `gwlite serve`; then run the doctor again. A pane that stopped for this says the same and, inside Herdr, starts it when you press `s`, then opens the plan once Lite answers. |
+| Lite core | `not found` (an `info` line, never a failure) | The Lite pane could not find Graph Watch Lite's core (`gwlite`). You need it only to start Lite from Herdr. See "Run Graph Watch Lite from Herdr" for where it is looked for, and `GWLITE_BIN`. |
 | Lite | `its token file is missing or empty` | Quit the app and start it again. |
 | Plan | `names no graph_id` | `.enforcer/graph.json` is there but does not say which plan. Put `{"graph_id": "<id>"}` in it. |
 | Pane commands | `node is not on PATH`, or older than 22 | Every pane command starts with `node`. Install Node 22 or later and put it on the `PATH` Herdr's panes get; start Herdr from a terminal if it was started from a launcher. |
@@ -234,6 +245,34 @@ The key it uses to talk to the server is never in the pane's command line or in 
 ## What closing a pane does
 
 Closing a pane sends it a hang-up. The plan tab stops graphwatch, takes its sidebar report off, and clears `4 need you` from the workspace's row in the space list within a moment; the plan itself is not touched. Closing the needs-you popup stops it listening; answers you already sent stay sent. Closing the log pane (or the layout's workers pane) stops the tail; it only ever reads, so no dispatcher or worker is affected. Closing the layout's tab closes all three of its panes, each as it is closed by itself. Closing the dispatcher pane, or stopping Herdr, stops its workers now and gives their steps back, as Ctrl-C twice does: Herdr ends a closing pane's processes within about half a second, which is not always enough to stop a worker and tell the server, so at the first hang-up the pane starts a small process of its own that ends the workers, reports each open step back to `ready` with no failure counted, and releases the plan for the next dispatcher. It takes a few seconds and needs the server to be reachable then; if it is not, the steps stay claimed until their lease runs out (a few minutes), and the next dispatcher takes them up after that. If a pane's process is killed instead of the pane being closed, nothing gets the chance to clean up, and the workspace's sidebar text goes away after three minutes by itself.
+
+## Run Graph Watch Lite from Herdr
+
+You do not have to start the Graph Watch Lite app before you use a plan on it. Press prefix, Alt+r (or run `herdr plugin action invoke instruxi.graphwatch.start-lite`) and a tab called **Graph Watch Lite** opens in the workspace you are in:
+
+- **When Lite is not running**, the tab starts Graph Watch Lite's core, `gwlite serve`, with no window. Once the core has written its `run.json` and answers as the instance that file names, the tab prints a short banner (`Graph Watch Lite v0.1.20 on 127.0.0.1:7717 (pid 12345)`, its data directory and `Closing this pane stops it.`) and the core's own lines below it. The plan tab, the picker, the dispatcher, `graphwatch`, `gwlite` commands, `gwlite mcp` and the app itself all find it through its `run.json`, as they find the app's: an app you open afterwards attaches to it instead of starting another one (Graph Watch Lite's own contract; not something this plugin does).
+- **When Lite runs already** (the app, a `gwlite serve` in a terminal, or a core another tab started), the tab starts nothing. It says which instance it found (version, port, process, data directory, when it started), that this tab did not start it, and follows its log (`<data directory>/logs/gwlite.log`). Closing this tab leaves that instance running. If it stops while you watch, the tab says so and starts a new one when you press `s`.
+- **Pressing the key again** shows the tab that is open; it never opens a second one.
+
+**What stopping it does.** Ctrl-C in the tab, closing the tab, or stopping Herdr stops a core that this tab started, cleanly: the core finishes what it is doing (it takes up to 5 seconds), removes its `run.json` and ends. The core runs in a process session of its own, so it is not cut off when Herdr ends the tab's processes about half a second after a close, and it is tied to the tab's process (`gwlite serve --parent-pid`), so it also ends by itself if that process is killed outright. After Ctrl-C the tab closes once the core is gone (or tells you if it is not gone within about 6 seconds).
+
+**If the core ends by itself**, the tab stays open with its exit code and the last lines of its log, until you press a key. Exit code 3 means another Graph Watch Lite took the same data directory first (the app was opened at the same moment, for example): the tab shows that instance, and opening the tab again follows it.
+
+**Where the core is looked for**, in this order: `GWLITE_BIN` (the path to a `gwlite` binary; when it is set, only that path is used), then `gwlite` on the `PATH` Herdr's panes get, then where the app bundle keeps it: `~/.local/lib/graphwatch-lite/gwlite` on Linux (the bundle's `install.sh` puts it there), and on macOS `gwlite_app.app/Contents/MacOS/gwlite` in `/Applications` or `~/Applications`. When none is there the tab says where it looked and waits for a key. Get the core from <https://github.com/instruxi-io/graphwatch-lite/releases>: the app bundle, or the core on its own (`gwlite_<version>_<os>_<arch>.tar.gz`) put on your `PATH`. `enforcer herdr doctor` shows the one it would use on its `Lite core` line.
+
+**Settings**, read from the environment Herdr's server was started with (a pane gets that environment, not your shell's):
+
+| Variable | What it does |
+|---|---|
+| `GWLITE_BIN` | the core binary to start |
+| `GWLITE_HOME` | the data directory (default: your config directory plus `graphwatch-lite`, for example `~/.config/graphwatch-lite`); passed on as `--home` |
+| `GWLITE_PORT` | the port (default 7717, or a free one when another program holds 7717); passed on as `--port` |
+
+The tab never reads, prints or passes Lite's token: the core reads its own token file.
+
+### Headless
+
+Graph Watch Lite does not need its app window. `gwlite serve` is its core on its own: the same graphs, the same API and the same `run.json`, with no window. It listens on 127.0.0.1 only (port 7717, `--port` or `GWLITE_PORT` to change it), keeps its data in its data directory (`GWLITE_HOME` or `--home`), and holds a lock there, so a second `serve` on the same directory exits with code 3 and prints the port of the one that runs. SIGINT, SIGTERM or SIGHUP stop it cleanly. `gwlite serve --parent-pid <pid>` also stops when that process is gone, which is how the Lite tab ties the core to itself. The release has the core on its own for a machine with no desktop (`gwlite_<version>_<os>_<arch>.tar.gz`). To look at a headless Lite, use `graphwatch` in a terminal or this plugin's panes. A dispatcher on another device reaches it only once you turn that on with `gwlite devices on <address>` (off until you do).
 
 ## A dispatcher started outside Herdr
 

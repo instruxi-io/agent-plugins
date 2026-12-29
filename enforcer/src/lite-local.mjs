@@ -180,7 +180,8 @@ export async function liteHealth(port, { fetchImpl = globalThis.fetch, timeoutMs
  * an older Lite is accepted on the live process, the port and the Lite answer alone. That is a decision made for the
  * Lites already out: drop the fallback when a Lite without the id is no longer supported.
  *
- * Returns {home, runFile, tokenFile, running, verified: 'instance'|'older'|null, port, pid, version, baseUrl, reason}.
+ * Returns {home, runFile, tokenFile, running, verified: 'instance'|'older'|null, port, pid, version, startedAt, instance, baseUrl,
+ * reason} (startedAt and instance as run.json says them, '' when it says none).
  * `running` true means the token may be read and sent to `baseUrl`, and nowhere else.
  */
 export async function checkLite({
@@ -202,6 +203,8 @@ export async function checkLite({
     port: null,
     pid: null,
     version: '',
+    startedAt: '',
+    instance: '',
     baseUrl: null,
     reason: /** @type {string|null} */ (null),
   };
@@ -215,7 +218,7 @@ export async function checkLite({
   }
   const run = parseRunInfo(text);
   if ('error' in run) return { ...out, reason: `${run.error} (${out.runFile})` };
-  Object.assign(out, { port: run.port, pid: run.pid, version: run.version });
+  Object.assign(out, { port: run.port, pid: run.pid, version: run.version, startedAt: run.started_at, instance: run.instance });
   if (!alive(run.pid)) return { ...out, reason: `Graph Watch Lite is not running (${LITE_RUN_FILE} names process ${run.pid}, which has ended)` };
   if (port !== null && Number(port) !== run.port) return { ...out, reason: `port ${port} is not Graph Watch Lite's (${LITE_RUN_FILE} says ${run.port})` };
   const h = await liteHealth(run.port, { fetchImpl });

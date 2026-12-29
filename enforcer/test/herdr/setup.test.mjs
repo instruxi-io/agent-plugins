@@ -379,6 +379,7 @@ test('doctor on a machine that is set up: every check ok, exit 0', { skip: SKIP 
     server: 'ok',
     credential: 'ok',
     lite: 'ok',
+    'lite-core': 'info',
     plan: 'ok',
     'pane-command': 'ok',
   });
@@ -548,6 +549,7 @@ test('doctor with no graph.json resolves as the panes do: a Lite-only machine pa
     server: 'ok',
     credential: 'ok',
     lite: 'ok',
+    'lite-core': 'info',
     plan: 'info',
     'pane-command': 'ok',
   });
@@ -587,6 +589,7 @@ test('doctor with no graph.json resolves as the panes do: a Lite-only machine pa
   assert.equal(check(nothing, 'server').status, 'fail');
   assert.match(check(nothing, 'server').detail, /the picker has no server to list plans from \(hosted \(https:\/\/api\.instruxi\.dev\): not signed in/);
   assert.match(check(nothing, 'server').fix, /Sign in with `enforcer login`.*or start the Graph Watch Lite app/);
+  assert.match(check(nothing, 'server').fix, /instruxi\.graphwatch\.start-lite/, 'the fix names the action that starts Lite');
   assert.equal(check(nothing, 'credential').status, 'skip');
   assert.equal(check(nothing, 'lite').status, 'info');
   assert.equal(statuses(nothing).plan, 'info');
@@ -615,7 +618,10 @@ test('doctor with a plan picked for the workspace uses the pick, as the panes do
     check(quit, 'server').detail,
     /^the plan g-picked is on the Lite app \(the plan picked for this workspace\), but Graph Watch Lite is not running/,
   );
-  assert.equal(check(quit, 'server').fix, 'Start the Graph Watch Lite app on this machine, then run doctor again.');
+  assert.equal(
+    check(quit, 'server').fix,
+    'Start the Graph Watch Lite app on this machine, `gwlite serve`, or "Graph Watch: start Lite" in Herdr (prefix, Alt+r, or `herdr plugin action invoke instruxi.graphwatch.start-lite`), then run doctor again.',
+  );
   assert.equal(check(quit, 'credential').status, 'skip');
   assert.equal(check(quit, 'lite').status, 'fail');
   assert.match(check(quit, 'lite').fix, /Start the Graph Watch Lite app/);
@@ -696,7 +702,10 @@ test('doctor lite: running and verified, running with an older id, not running w
     check(quit, 'lite').detail,
     /Graph Watch Lite is not running \(no run\.json in .*\); this workspace's server is on this machine \(http:\/\/127\.0\.0\.1:\d+\) and nothing answers there/,
   );
-  assert.equal(check(quit, 'lite').fix, 'Start the Graph Watch Lite app (or `gwlite serve`), then run doctor again.');
+  assert.equal(
+    check(quit, 'lite').fix,
+    'Start the Graph Watch Lite app, `gwlite serve`, or "Graph Watch: start Lite" in Herdr (prefix, Alt+r, or `herdr plugin action invoke instruxi.graphwatch.start-lite`), then run doctor again.',
+  );
   assert.equal(check(quit, 'server').status, 'ok', 'the server is named; it is the app that is missing');
   assert.equal(quit.ok, false);
 
@@ -849,7 +858,7 @@ test('doctor on the command line: text and exit codes, outside Herdr and inside 
   assert.equal(bad.code, 1);
   assert.match(bad.out, /\[ FAIL\] Plugin: .*\n {8}fix: Run `enforcer herdr install`\./);
   assert.match(bad.out, /\[ FAIL\] graphwatch: .*\n {8}fix: Install graphwatch v0\.13\.0/);
-  assert.match(bad.out, /2 of 8 checks failed: Plugin, graphwatch\.\n$/);
+  assert.match(bad.out, /2 of 9 checks failed: Plugin, graphwatch\.\n$/);
   const usage = await cli(['doctor', '--nope'], env({}, 'cli-usage'));
   assert.equal(usage.code, 2);
   assert.match(usage.out, /usage: enforcer herdr doctor/);
@@ -870,7 +879,7 @@ test('doctor --json has one shape: ok, plugin, version, inside_herdr, workspace,
   assert.equal(realpathSync(d.workspace), realpathSync(WS), 'the directory the command ran in (macOS names a temporary directory by its real path)');
   assert.deepEqual(
     d.checks.map((c) => c.id),
-    ['herdr', 'plugin', 'graphwatch', 'server', 'credential', 'lite', 'plan', 'pane-command'],
+    ['herdr', 'plugin', 'graphwatch', 'server', 'credential', 'lite', 'lite-core', 'plan', 'pane-command'],
   );
   for (const c of d.checks) {
     assert.deepEqual(Object.keys(c), ['id', 'title', 'status', 'detail', 'fix', 'data']);

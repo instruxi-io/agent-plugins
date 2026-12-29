@@ -4,7 +4,8 @@
 // Keys. Herdr runs an installed plugin's action from a `[[keys.command]]` of type plugin_action, whose `command` is the
 // qualified action id (<plugin id>.<action id>). The keys are `prefix+alt+<letter>`: none of Herdr's default keys uses
 // alt (its docs' own example for a custom command is prefix+alt+g), and each letter is the action's initial
-// (p plan, n needs you, l log, o the whole layout, g pick a graph, s status, d dispatcher, x stop, k stop now). Alt reaches Herdr only when the terminal sends it as Escape plus
+// (p plan, n needs you, l log, o the whole layout, g pick a graph, s status, d dispatcher, x stop, k stop now, and r for
+// run Lite: its own initial, l, is the log's). Herdr's own alt keys are prefix+alt+1..9 (focus_agent), digits only. Alt reaches Herdr only when the terminal sends it as Escape plus
 // the letter, which is why the print says to change them freely.
 //
 // Sidebar. A sidebar row shows a `$token` only when the person's config lists it ([ui.sidebar.agents].rows and
@@ -27,6 +28,7 @@ export const ACTION_KEYS = {
   dispatch: 'prefix+alt+d',
   stop: 'prefix+alt+x',
   'stop-now': 'prefix+alt+k',
+  'start-lite': 'prefix+alt+r',
 };
 
 const DESCRIPTIONS = {
@@ -39,10 +41,18 @@ const DESCRIPTIONS = {
   dispatch: 'Graph Watch: run the dispatcher',
   stop: 'Graph Watch: stop the dispatcher (drain)',
   'stop-now': 'Graph Watch: stop the dispatcher now',
+  'start-lite': 'Graph Watch: start Lite',
 };
 
 /** The id Herdr's keys take for an action of this plugin. */
 export const qualified = (actionId) => `${PLUGIN_ID}.${actionId}`;
+
+/**
+ * How to start Graph Watch Lite from Herdr, for the messages that say it is not running: the action (lite-pane.mjs), its
+ * key from the snippet, and the command that runs it without the key.
+ */
+export const startLiteHint = () =>
+  `"Graph Watch: start Lite" in Herdr (prefix, Alt+${ACTION_KEYS['start-lite'].slice(-1)}, or \`herdr plugin action invoke ${qualified('start-lite')}\`)`;
 
 /** The [[keys.command]] blocks, one per manifest action. */
 export function keysSnippet() {
